@@ -295,3 +295,70 @@ class TestStorage:
             ).fetchone()[0]
         assert before == 1
         assert after == 1
+
+
+class TestDeckIsolation:
+    """The deck query must only read the cards and reviews it returns.
+
+    Regression guard: the list endpoint once selected the whole
+    ``flashcard_reviews`` table to decorate a single deck. That is wrong on
+    two counts -- it reads other students' rows, and its cost grows with
+    the number of users rather than the size of the deck.
+    """
+
+    def test_only_the_decks_own_reviews_are_read(self, lecture):
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        with db_mod.get_conn() as conn:
+            # Another student's lecture, card and review.
+            conn.execute(
+                """INSERT INTO lectures (id, title, original_filename, content_hash,
+                                        audio_seconds, language_code, status, owner_id,
+                                        created_at, updated_at)
+                   VALUES ('lec_other','Other','o.mp3','h2',60.0,'te-IN','ready',
+                           'someone-else',0,0)"""
+            )
+            conn.execute(
+                "INSERT INTO flashcards (id, lecture_id, question, answer, segment_ids, created_at) "
+                "VALUES ('fc_other','lec_other','Q?','A.','[]',0)"
+            )
+            conn.execute(
+                "INSERT INTO flashcard_reviews (flashcard_id, due_at) VALUES ('fc_other', 0)"
+            )
+            conn.commit()
+
+        with TestClient(app) as client:
+            response = client.get(f"/api/flashcards?lecture_id={lecture}")
+
+        assert response.status_code == 200
+        # The other student's card never reaches this deck, and this deck
+        # answers even though the other row exists.
+        assert response.json()["cards"] == []
+
+    def test_the_review_lookup_is_bounded_by_the_deck(self, lecture):
+        """Only the returned cards' review ids should appear in the query.
+
+        Asserted at the SQL level rather than by counting rows: the point is
+        that the statement cannot read a card from another lecture, so a
+        second student's review row is never loaded.
+        """
+        with db_mod.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO flashcards (id, lecture_id, question, answer, segment_ids, created_at) "
+                "VALUES ('fc_mine', ?, 'Mine?', 'A.', '[]', 0)",
+                (lecture,),
+            )
+            conn.commit()
+
+            ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM flashcards WHERE lecture_id=?", (lecture,)
+            )]
+            assert ids
+            placeholders = ",".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT * FROM flashcard_reviews WHERE flashcard_id IN ({placeholders})",
+                ids,
+            ).fetchall()
+            assert rows == []

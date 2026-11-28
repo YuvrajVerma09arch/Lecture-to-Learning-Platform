@@ -77,6 +77,16 @@ CREATE TABLE IF NOT EXISTS lectures (
     updated_at        REAL NOT NULL
 );
 
+-- The lecture bar lists one owner's lectures newest first. Without this
+-- the query scans every lecture and sorts them in a temporary B-tree; with
+-- it the scan is bounded by the owner and the order comes free.
+CREATE INDEX IF NOT EXISTS idx_lectures_owner_created
+    ON lectures(owner_id, created_at DESC);
+-- The content-hash lookups that decide "have I seen this recording?" and
+-- the quota check that counts a user's lectures both start here.
+CREATE INDEX IF NOT EXISTS idx_lectures_content_hash
+    ON lectures(content_hash, language_code, owner_id);
+
 -- One row per distinct *transcription request*, not per file. The
 -- key includes the language code, because the language is not a hint:
 -- it decides the script the transcript is written in, so a Telugu
@@ -308,6 +318,17 @@ DERIVED_TABLES = (
     "stage_state",
 )
 
+#: Indexes the fast path treats as part of "the schema is current".
+#:
+#: These are added by the schema script rather than by a version bump, so a
+#: database written before one of them existed has the right version row
+#: but is still missing the index. Listing them lets that file fall through
+#: to the full path once, which creates the missing index and then takes
+#: the fast path from then on.
+REQUIRED_LECTURE_INDEXES = frozenset(
+    {"idx_lectures_owner_created", "idx_lectures_content_hash"}
+)
+
 
 def init_db() -> None:
     """Create or migrate the schema. Idempotent."""
@@ -321,14 +342,21 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
     This is the probe every request makes. It has to be cheap: ``get_conn``
     is called on every request, and the full migration path (the schema
     script plus a DELETE/INSERT of the version row) costs roughly ten times
-    this check. Reading the version row is a primary-key lookup, and
+    this check. Reading the version row is a primary-key lookup,
     ``PRAGMA table_info`` reads the same in-memory schema record SQLite
-    already holds, so neither hits disk on a warm connection.
+    already holds, and ``PRAGMA index_list`` is a handful of microseconds,
+    so none of it hits disk on a warm connection.
 
     A false answer only costs the caller the full path it would have taken
     anyway, so every uncertainty -- a missing table, a missing version row,
-    an old version, a newer build's version, a missing column -- is answered
-    by doing the work rather than skipping it.
+    an old version, a newer build's version, a missing column, a missing
+    index -- is answered by doing the work rather than skipping it.
+
+    The index check matters as much as the column one: adding an index
+    must not bump ``SCHEMA_VERSION``, because a bump throws away the
+    derived tables. Without this check, a database created before the
+    index existed would keep its version row, take the fast path forever,
+    and never get the index.
     """
     try:
         row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
@@ -339,9 +367,12 @@ def _schema_is_current(conn: sqlite3.Connection) -> bool:
         return False
     # ``owner_id`` is added by an additive migration that deliberately does
     # not bump the version, so a matching version row alone does not prove
-    # it is present. Checking the column keeps the fast path honest.
+    # it is present -- or that the indexes over it are.
     columns = {r["name"] for r in conn.execute("PRAGMA table_info(lectures)")}
-    return "owner_id" in columns
+    if "owner_id" not in columns:
+        return False
+    indexes = {r["name"] for r in conn.execute("PRAGMA index_list(lectures)")}
+    return REQUIRED_LECTURE_INDEXES <= indexes
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:

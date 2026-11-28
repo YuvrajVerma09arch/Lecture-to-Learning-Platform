@@ -125,10 +125,22 @@ async def list_cards(
         sql += " ORDER BY f.id"
         cards = conn.execute(sql, params).fetchall()
 
-        reviews = {
-            r["flashcard_id"]: r
-            for r in conn.execute("SELECT * FROM flashcard_reviews").fetchall()
-        }
+        # Only the reviews for the cards being returned. Selecting the whole
+        # table would read every student's review rows to decorate one
+        # deck, and its cost grows with the number of users, not the size
+        # of the deck.
+        if cards:
+            placeholders = ",".join("?" for _ in cards)
+            reviews = {
+                r["flashcard_id"]: r
+                for r in conn.execute(
+                    f"SELECT * FROM flashcard_reviews "  # noqa: S608 - only placeholders interpolated
+                    f"WHERE flashcard_id IN ({placeholders})",
+                    [card["id"] for card in cards],
+                ).fetchall()
+            }
+        else:
+            reviews = {}
 
     now = time.time()
     out: list[dict[str, Any]] = []

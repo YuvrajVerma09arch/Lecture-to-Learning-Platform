@@ -182,7 +182,8 @@ class TestSchemaFastPath:
         version row alone must not be taken as proof the schema is ready."""
         db_mod.init_db()
         # SQLite cannot drop a column on every version it has supported, so
-        # rebuild the table without it to model an older file.
+        # rebuild the table without it to model an older file. Foreign keys
+        # are off because the child rows have to survive the swap.
         with db_mod.get_conn() as conn:
             conn.executescript(
                 """
@@ -208,6 +209,26 @@ class TestSchemaFastPath:
             conn.commit()
             assert db_mod._schema_is_current(conn) is False
 
+    def test_a_file_missing_the_new_indexes_still_gets_them(self):
+        """The indexes were added without a version bump.
+
+        A database written before they existed has the right version row
+        and the right columns, so a check that only read those would take
+        the fast path forever and never create the index.
+        """
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            for index in db_mod.REQUIRED_LECTURE_INDEXES:
+                conn.execute(f"DROP INDEX IF EXISTS {index}")
+            conn.commit()
+            assert db_mod._schema_is_current(conn) is False
+
+        # The next request falls through to the full path once.
+        with db_mod.get_conn() as conn:
+            present = {r["name"] for r in conn.execute("PRAGMA index_list(lectures)")}
+            assert db_mod.REQUIRED_LECTURE_INDEXES <= present
+            assert db_mod._schema_is_current(conn) is True
+
             # The full path puts the column back.
             db_mod._ensure_schema(conn)
             columns = {r["name"] for r in conn.execute("PRAGMA table_info(lectures)")}
@@ -230,3 +251,26 @@ class TestMigrationStillRuns:
             # derived rows while keeping the transcript.
             assert conn.execute("SELECT COUNT(*) c FROM segments").fetchone()["c"] == 0
             assert conn.execute("SELECT COUNT(*) c FROM transcripts").fetchone()["c"] == 1
+
+
+class TestLectureIndexes:
+    """The indexes the lecture list and the flashcard deck depend on."""
+
+    def test_the_list_query_uses_the_owner_index(self):
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            plan = [
+                row[3]
+                for row in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT * FROM lectures WHERE owner_id=? "
+                    "ORDER BY created_at DESC LIMIT 100",
+                    ("anonymous",),
+                )
+            ]
+        joined = " ".join(plan)
+        # Without the index this is a SCAN of every lecture plus a temp
+        # B-tree for the sort; with it, the owner bounds the scan and the
+        # order comes from the index.
+        assert "SEARCH lectures USING INDEX idx_lectures_owner_created" in joined
+        assert "TEMP B-TREE" not in joined
