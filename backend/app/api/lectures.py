@@ -130,8 +130,13 @@ async def upload_lecture(
     # Prove the upload is decodable audio and long enough to be a lecture
     # before queueing it: a garbage file should fail here, in the request,
     # with a real HTTP status -- not minutes later as a pipeline error.
+    #
+    # The check shells out to ffprobe, which blocks for tens of
+    # milliseconds and up to a minute on a pathological file. It runs in a
+    # worker thread so one slow upload cannot stall every other request on
+    # the event loop.
     try:
-        ingest_mod.validate_upload(target)
+        await asyncio.to_thread(ingest_mod.validate_upload, target)
     except ingest_mod.IngestError as exc:
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
