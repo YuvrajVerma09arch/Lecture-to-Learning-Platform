@@ -18,13 +18,14 @@ from typing import Any
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import db as db_mod
 from .api import account, admin, chat, flashcards, health, internal, lectures, livekit
 from .api import auth as auth_api
 from .api.auth import require_user
+from .assets import ImmutableStaticFiles
 from .config import PROJECT_ROOT, get_settings
 from .logging_setup import configure_logging, get_logger
 from .middleware import SecurityMiddleware
@@ -105,6 +106,13 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    # Added after CORS, so it is the outermost layer and compresses every
+    # body that benefits, including the one-file SPA bundle and the JSON
+    # the notes screen fetches. The defaults already skip already-compressed
+    # media and font types, and 500 bytes is below any endpoint worth
+    # compressing, so this costs nothing on tiny responses.
+    app.add_middleware(GZipMiddleware, minimum_size=500)
+
     app.include_router(health.router)
     app.include_router(auth_api.router)
     # Service-token guarded, not session-guarded: the hosted agent has no
@@ -180,7 +188,7 @@ def create_app() -> FastAPI:
     if FRONTEND_DIST.exists():
         app.mount(
             "/assets",
-            StaticFiles(directory=FRONTEND_DIST / "assets"),
+            ImmutableStaticFiles(directory=FRONTEND_DIST / "assets"),
             name="assets",
         )
 
