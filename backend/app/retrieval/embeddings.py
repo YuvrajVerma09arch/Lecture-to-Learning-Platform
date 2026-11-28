@@ -64,6 +64,10 @@ class EmbeddedSegment:
     text: str
     visual_dependent: bool
     vector: list[float]
+    #: The squared L2 norm of ``vector``. A stored vector never changes, so
+    #: this is computed once when the corpus is loaded rather than once per
+    #: query, and the ranking loop only has to compute the dot product.
+    norm_squared: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -152,16 +156,11 @@ def cosine(a: list[float], b: list[float]) -> float:
     """The cosine similarity of two vectors."""
     if not a or not b or len(a) != len(b):
         return 0.0
-    dot = 0.0
-    na = 0.0
-    nb = 0.0
-    for x, y in zip(a, b, strict=False):
-        dot += x * y
-        na += x * x
-        nb += y * y
+    na = math.sumprod(a, a)
+    nb = math.sumprod(b, b)
     if na == 0.0 or nb == 0.0:
         return 0.0
-    return dot / (math.sqrt(na) * math.sqrt(nb))
+    return math.sumprod(a, b) / (math.sqrt(na) * math.sqrt(nb))
 
 
 # --------------------------------------------------------------------------
@@ -236,19 +235,25 @@ def load_embeddings(
     if clauses:
         sql += " WHERE " + " AND ".join(clauses)
     rows = conn.execute(sql, params).fetchall()
-    return [
-        EmbeddedSegment(
-            segment_id=r["id"],
-            lecture_id=r["lecture_id"],
-            seq=r["seq"],
-            start_seconds=float(r["start_seconds"]),
-            end_seconds=float(r["end_seconds"]),
-            text=r["text"],
-            visual_dependent=bool(r["visual_dependent"]),
-            vector=_unpack(r["vector"]),
+    out: list[EmbeddedSegment] = []
+    for r in rows:
+        vector = _unpack(r["vector"])
+        out.append(
+            EmbeddedSegment(
+                segment_id=r["id"],
+                lecture_id=r["lecture_id"],
+                seq=r["seq"],
+                start_seconds=float(r["start_seconds"]),
+                end_seconds=float(r["end_seconds"]),
+                text=r["text"],
+                visual_dependent=bool(r["visual_dependent"]),
+                vector=vector,
+                # Computed here, once per load, so each query's ranking loop
+                # only has to take a dot product.
+                norm_squared=math.sumprod(vector, vector),
+            )
         )
-        for r in rows
-    ]
+    return out
 
 
 def semantic_search(
@@ -259,11 +264,28 @@ def semantic_search(
     owner_id: str | None = None,
     limit: int = 20,
 ) -> list[tuple[EmbeddedSegment, float]]:
-    """Rank the corpus by cosine similarity to the query."""
+    """Rank the corpus by cosine similarity to the query.
+
+    The query's own norm is computed once and the corpus's norms were
+    computed when it was loaded, so the loop is a single dot product per
+    segment rather than three passes over 768 floats.
+    """
     corpus = load_embeddings(conn, lecture_id=lecture_id, owner_id=owner_id)
     if not corpus:
         return []
-    scored = [(seg, cosine(query_vector, seg.vector)) for seg in corpus]
+    query_norm = math.sqrt(math.sumprod(query_vector, query_vector))
+    if query_norm == 0.0:
+        return []
+
+    scored: list[tuple[EmbeddedSegment, float]] = []
+    for seg in corpus:
+        if seg.norm_squared == 0.0:
+            continue
+        similarity = math.sumprod(query_vector, seg.vector) / (
+            query_norm * math.sqrt(seg.norm_squared)
+        )
+        scored.append((seg, similarity))
+
     scored.sort(key=lambda pair: pair[1], reverse=True)
     return scored[:limit]
 
