@@ -265,10 +265,11 @@ def _connect(path: Path) -> sqlite3.Connection:
 def connect_raw() -> sqlite3.Connection:
     """A short-lived connection with no schema work, for hot paths.
 
-    The caller owns the connection and must close it. ``get_conn`` runs the
-    full migration script on every call, which is far too expensive for a
-    per-request counter; the schema must already have been created by
-    ``init_db`` (or by a test that calls ``get_conn`` first).
+    The caller owns the connection and must close it. Even ``get_conn``
+    costs more than a bare open -- it at least checks the schema version --
+    so a per-request counter uses this instead. The schema must already
+    have been created by ``init_db`` (or by a test that calls ``get_conn``
+    first).
     """
     return _connect(get_settings().db_path)
 
@@ -314,6 +315,35 @@ def init_db() -> None:
         conn.commit()
 
 
+def _schema_is_current(conn: sqlite3.Connection) -> bool:
+    """True when the schema needs no work at all.
+
+    This is the probe every request makes. It has to be cheap: ``get_conn``
+    is called on every request, and the full migration path (the schema
+    script plus a DELETE/INSERT of the version row) costs roughly ten times
+    this check. Reading the version row is a primary-key lookup, and
+    ``PRAGMA table_info`` reads the same in-memory schema record SQLite
+    already holds, so neither hits disk on a warm connection.
+
+    A false answer only costs the caller the full path it would have taken
+    anyway, so every uncertainty -- a missing table, a missing version row,
+    an old version, a newer build's version, a missing column -- is answered
+    by doing the work rather than skipping it.
+    """
+    try:
+        row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+    except sqlite3.OperationalError:
+        # The table itself does not exist yet: this is a brand-new file.
+        return False
+    if row is None or int(row["version"]) != SCHEMA_VERSION:
+        return False
+    # ``owner_id`` is added by an additive migration that deliberately does
+    # not bump the version, so a matching version row alone does not prove
+    # it is present. Checking the column keeps the fast path honest.
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(lectures)")}
+    return "owner_id" in columns
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     """Bring the database up to the current schema version.
 
@@ -321,6 +351,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     the schema script runs, because the script creates indexes over
     columns that the old tables do not have, and SQLite would refuse.
     """
+    if _schema_is_current(conn):
+        # The overwhelmingly common case: every request after startup.
+        return
+
     conn.execute(
         "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)"
     )

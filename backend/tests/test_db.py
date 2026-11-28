@@ -126,3 +126,107 @@ class TestSchemaBump:
             assert lecture["status"] == db_mod.STATUS_FAILED
             assert lecture["failed_stage"] == db_mod.STAGE_NOTE
             assert lecture["failure_reason"] == "the model exploded"
+
+
+class TestSchemaFastPath:
+    """The per-request shortcut must never skip work that is still needed.
+
+    ``get_conn`` runs on every request, so it checks the schema version and
+    returns immediately when the database is already current. Every other
+    case -- a fresh file, an old version, a newer build, the additive
+    ``owner_id`` column, a version row with no tables -- has to fall through
+    to the full migration.
+    """
+
+    def test_a_current_database_takes_the_fast_path(self):
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            assert db_mod._schema_is_current(conn) is True
+
+    def test_a_fresh_file_is_not_current(self, tmp_path):
+        path = tmp_path / "fresh.sqlite3"
+        conn = db_mod._connect(path)
+        try:
+            assert db_mod._schema_is_current(conn) is False
+        finally:
+            conn.close()
+
+    def test_an_older_version_is_not_current(self):
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            conn.execute("DELETE FROM schema_version")
+            conn.execute("INSERT INTO schema_version (version) VALUES (1)")
+            conn.commit()
+            assert db_mod._schema_is_current(conn) is False
+
+    def test_a_newer_version_is_not_current(self):
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            conn.execute("DELETE FROM schema_version")
+            conn.execute(
+                "INSERT INTO schema_version (version) VALUES (?)",
+                (db_mod.SCHEMA_VERSION + 1,),
+            )
+            conn.commit()
+            assert db_mod._schema_is_current(conn) is False
+
+    def test_a_missing_version_row_is_not_current(self):
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            conn.execute("DELETE FROM schema_version")
+            conn.commit()
+            assert db_mod._schema_is_current(conn) is False
+
+    def test_a_missing_owner_column_is_not_current(self):
+        """The additive migration does not bump the version, so a matching
+        version row alone must not be taken as proof the schema is ready."""
+        db_mod.init_db()
+        # SQLite cannot drop a column on every version it has supported, so
+        # rebuild the table without it to model an older file.
+        with db_mod.get_conn() as conn:
+            conn.executescript(
+                """
+                PRAGMA foreign_keys=OFF;
+                CREATE TABLE lectures_old (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    original_filename TEXT NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    audio_seconds REAL NOT NULL DEFAULT 0,
+                    language_code TEXT NOT NULL DEFAULT 'en-IN',
+                    status TEXT NOT NULL DEFAULT 'uploaded',
+                    failed_stage TEXT,
+                    failure_reason TEXT,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                DROP TABLE lectures;
+                ALTER TABLE lectures_old RENAME TO lectures;
+                PRAGMA foreign_keys=ON;
+                """
+            )
+            conn.commit()
+            assert db_mod._schema_is_current(conn) is False
+
+            # The full path puts the column back.
+            db_mod._ensure_schema(conn)
+            columns = {r["name"] for r in conn.execute("PRAGMA table_info(lectures)")}
+            assert "owner_id" in columns
+            assert db_mod._schema_is_current(conn) is True
+
+
+class TestMigrationStillRuns:
+    def test_a_previous_version_still_rebuilds_the_derived_tables(self):
+        """The shortcut must not stop a real upgrade from happening."""
+        db_mod.init_db()
+        with db_mod.get_conn() as conn:
+            _seed_ready_lecture(conn)
+            conn.execute("DELETE FROM schema_version")
+            conn.execute("INSERT INTO schema_version (version) VALUES (1)")
+            conn.commit()
+
+        with db_mod.get_conn() as conn:
+            # The fast path declined, so the migration ran and cleared the
+            # derived rows while keeping the transcript.
+            assert conn.execute("SELECT COUNT(*) c FROM segments").fetchone()["c"] == 0
+            assert conn.execute("SELECT COUNT(*) c FROM transcripts").fetchone()["c"] == 1
