@@ -6,10 +6,13 @@
  * section, a blockquote that starts with "Needs the original visual
  * material." for material that was shown but not spoken, and equations
  * written as inline code.
+ *
+ * This module deliberately does not import KaTeX. The renderer is about
+ * 270 KB and the notes screen is the first screen, so it is loaded through
+ * `loadMath()` only when a document actually contains maths.
  */
 import { unified } from "unified";
 import remarkParse from "remark-parse";
-import katex from "katex";
 import { parseTime, slugify } from "./format";
 
 export interface MdNode {
@@ -153,8 +156,50 @@ export function looksLikeEquation(text: string): boolean {
   return /^[A-Za-z0-9_\\{}^()[\]=\s+\-*/.,:;'"|]+$/.test(text);
 }
 
+/**
+ * Whether a document contains anything the maths renderer would act on.
+ *
+ * The two things the maths plugins react to are `$…$` delimiters, which
+ * `remark-math` turns into maths, and the inline code spans that
+ * `looksLikeEquation` upgrades. Anything else renders identically with the
+ * plugins off, which is what lets the reader skip the whole 77 KB download
+ * for the documents that have neither. Every real notes document measured
+ * so far has neither.
+ *
+ * This is deliberately a superset check: a false positive costs one
+ * download and changes nothing about the output, while a false negative
+ * would render an equation as plain text.
+ */
+export function hasMath(markdown: string): boolean {
+  if (markdown.includes("$")) return true;
+  for (const match of markdown.matchAll(/`[^`\n]+`/g)) {
+    if (looksLikeEquation(match[0].slice(1, -1))) return true;
+  }
+  return false;
+}
+
+/**
+ * Load the maths renderer and its stylesheet.
+ *
+ * KaTeX is about 270 KB of JavaScript plus its own font family, and it sits
+ * behind a dynamic import so the first screen does not pay for it. The
+ * browser caches a dynamic import, so every call after the first is free.
+ */
+export async function loadMath(): Promise<typeof import("katex").default> {
+  const [katex] = await Promise.all([
+    import("katex"),
+    // Fetched with the renderer, not before: a document without maths
+    // must not download a font family it will never use.
+    import("katex/dist/katex.min.css"),
+  ]);
+  return katex.default;
+}
+
 /** Render an expression with KaTeX, falling back to plain text on error. */
-export function renderMath(expression: string): string | null {
+export function renderWith(
+  katex: typeof import("katex").default,
+  expression: string,
+): string | null {
   try {
     return katex.renderToString(expression, {
       throwOnError: false,

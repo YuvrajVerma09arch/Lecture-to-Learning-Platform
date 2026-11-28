@@ -13,7 +13,10 @@ import "@fontsource/press-start-2p/400.css";
 import "@fontsource/silkscreen/400.css";
 import "@fontsource/silkscreen/700.css";
 import "@fontsource/vt323/400.css";
-import "katex/dist/katex.min.css";
+// KaTeX's stylesheet is deliberately not imported here. It ships its own
+// font family for a feature no real notes document has used, and the notes
+// screen is the first screen. The reader loads it on demand, together with
+// the renderer, only when a document contains maths.
 
 import "./index.css";
 import { App } from "./App";

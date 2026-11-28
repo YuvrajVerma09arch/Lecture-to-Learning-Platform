@@ -8,25 +8,56 @@
  * material." becomes a labelled note instead of an ordinary quote, and
  * the short code spans that hold equations are rendered with KaTeX.
  *
+ * KaTeX is loaded only when the document actually contains maths. It is
+ * about 270 KB of JavaScript and its own font family, and the notes screen
+ * is the first screen a student sees, so a document without maths -- which
+ * is every real notes document measured so far -- must not download it.
+ *
  * The renderers are defined once, outside the component, and read the
  * document's state from a context. Rebuilding them on every render
  * would remount the whole document and lose the reader's place.
  */
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import {
   UNCERTAIN_MARKER,
+  hasMath,
+  loadMath,
   looksLikeEquation,
   parseSourceSpan,
-  renderMath,
+  renderWith,
   remarkHeadingIds,
   type SourceSpan,
 } from "../lib/markdown";
 import type { Segment } from "../types";
 import { SourceExcerpt } from "./SourceExcerpt";
+
+type Katex = typeof import("katex").default;
+type RemarkPlugin = NonNullable<
+  React.ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+>[number];
+type RehypePlugin = NonNullable<
+  React.ComponentProps<typeof ReactMarkdown>["rehypePlugins"]
+>[number];
+
+/**
+ * The maths renderer, once it has been loaded.
+ *
+ * `null` means "not loaded yet": a document with maths renders without it
+ * for a moment and re-renders when it arrives. The common case never gets
+ * here, because `hasMath` says no and the loader is never called.
+ */
+let katex: Katex | null = null;
+
+/**
+ * The maths plugins, once both have loaded.
+ *
+ * They are kept together with the renderer so the document has a single
+ * "maths is ready" state to read, and so an import that fails leaves the
+ * document rendering normally instead of half-plugged-in.
+ */
+let mathsPlugins: { remark: RemarkPlugin; rehype: RehypePlugin } | null = null;
 
 interface HastNode {
   type: string;
@@ -161,8 +192,8 @@ function Code({
   if (className?.startsWith("language-")) {
     return <code className={className}>{children}</code>;
   }
-  if (looksLikeEquation(text)) {
-    const html = renderMath(text);
+  if (looksLikeEquation(text) && katex) {
+    const html = renderWith(katex, text);
     if (html) {
       return (
         <span
@@ -223,13 +254,52 @@ export function NotesDocument({
   onToggleSource: (span: SourceSpan) => void;
 }) {
   const context: NotesContextValue = { activeSpan, onToggleSource, segments };
+  const needsMath = useMemo(() => hasMath(markdown), [markdown]);
+  const [mathReady, setMathReady] = useState(() => katex !== null);
+
+  useEffect(() => {
+    if (!needsMath || katex !== null) return;
+    let cancelled = false;
+    void Promise.all([
+      loadMath(),
+      import("remark-math"),
+      import("rehype-katex"),
+    ])
+      .then(([renderer, remarkMath, rehypeKatex]) => {
+        if (cancelled) return;
+        katex = renderer;
+        mathsPlugins = {
+          remark: remarkMath.default as RemarkPlugin,
+          rehype: rehypeKatex.default as RehypePlugin,
+        };
+        setMathReady(true);
+      })
+      .catch(() => {
+        // Without the renderer the equations stay as plain code, which is
+        // still readable. The document does not fail.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [needsMath]);
+
+  const remarkPlugins = useMemo<RemarkPlugin[]>(() => {
+    const plugins: RemarkPlugin[] = [remarkGfm, remarkHeadingIds];
+    if (mathReady && mathsPlugins) plugins.splice(1, 0, mathsPlugins.remark);
+    return plugins;
+  }, [mathReady]);
+
+  const rehypePlugins = useMemo<RehypePlugin[]>(
+    () => (mathReady && mathsPlugins ? [mathsPlugins.rehype] : []),
+    [mathReady],
+  );
 
   return (
     <div className="doc">
       <NotesContext.Provider value={context}>
         <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath, remarkHeadingIds]}
-          rehypePlugins={[rehypeKatex]}
+          remarkPlugins={remarkPlugins}
+          rehypePlugins={rehypePlugins}
           components={COMPONENTS}
         >
           {markdown}
