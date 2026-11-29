@@ -281,3 +281,32 @@ class TestNotesCallBudget:
 
         assert len(fake.calls) == 2  # two batches of four
         assert [n.segment_index for n in produced] == list(range(8))
+
+
+class TestBatchPartialReply:
+    async def test_a_short_batch_reply_fills_in_the_missing_segments(self):
+        from app.pipeline.notes import generate_segment_notes
+
+        note = {
+            "heading": "A heading",
+            "explanation": "An explanation long enough to pass validation.",
+            "key_terms": [],
+            "equations": [],
+            "uncertainty_note": "",
+        }
+        fake = FakeLLM(
+            responses=[
+                [dict(note, heading="First heading")],
+                dict(note, heading="Second heading"),
+            ]
+        )
+        segments = [
+            Segment(index=0, start_seconds=0, end_seconds=45, text="Segment zero text."),
+            Segment(index=1, start_seconds=45, end_seconds=90, text="Segment one text."),
+        ]
+
+        produced = await generate_segment_notes(segments, llm=fake)
+
+        assert [n.segment_index for n in produced] == [0, 1]
+        assert [n.heading for n in produced] == ["First heading", "Second heading"]
+        assert len(fake.calls) == 2  # one batch call, one per-segment fill-in

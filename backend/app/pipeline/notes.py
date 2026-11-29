@@ -383,9 +383,14 @@ async def _generate_note_batch(
                 schema=list[SegmentNotePayload],
             )
             data = reply.data or []
-            if not isinstance(data, list) or len(data) != len(segments):
+            # Some providers ignore the batch envelope and answer with a
+            # single object. Treat it as one note; the caller fills in the
+            # remaining segments individually.
+            if isinstance(data, dict):
+                data = [data]
+            if not isinstance(data, list) or not data:
                 raise LLMError(
-                    f"Expected {len(segments)} notes, got {len(data) if isinstance(data, list) else type(data).__name__}",
+                    f"Expected a list of notes, got {type(data).__name__}",
                     kind=ErrorKind.SHAPE,
                 )
         except LLMError as exc:
@@ -402,7 +407,10 @@ async def _generate_note_batch(
 
         notes: list[SegmentNote] = []
         problems: list[str] = []
-        for segment, payload in zip(segments, data, strict=True):
+        # Best-effort positional mapping: a short reply loses its tail, and
+        # the caller generates those segments individually. Never fail the
+        # whole batch because the provider returned fewer notes.
+        for segment, payload in zip(segments, data, strict=False):
             note = SegmentNote(
                 segment_index=segment.index,
                 heading=str(payload.get("heading") or "").strip(),
@@ -460,11 +468,44 @@ async def generate_segment_notes(
         for i in range(0, len(segments), BATCH_SEGMENT_NOTES)
     ]
 
+    async def notes_for_batch(provider: Any, batch: list[Segment]) -> list[SegmentNote]:
+        """Batch when the provider cooperates, never lose a note when it does not."""
+        try:
+            produced = await _generate_note_batch(provider, batch, pacer=pacer)
+        except LLMError as exc:
+            # Quota and authentication failures must reach the caller so it
+            # can switch provider. Per-segment calls on the same provider
+            # would only burn the remaining allowance.
+            if not exc.retryable:
+                raise
+            log.warning(
+                "segment note batch failed, falling back to one call per segment",
+                extra={
+                    "segments": [s.index for s in batch],
+                    "error_kind": exc.kind.value if hasattr(exc.kind, "value") else str(exc.kind),
+                    "error": str(exc)[:200],
+                },
+            )
+            produced = []
+        by_index = {note.segment_index: note for note in produced}
+        missing = [s for s in batch if s.index not in by_index]
+        for segment in missing:
+            try:
+                by_index[segment.index] = await generate_segment_note(
+                    provider, segment, pacer=pacer
+                )
+            except LLMError as exc:
+                log.error(
+                    "segment note failed",
+                    extra={"segment_index": segment.index, "error": str(exc)[:200]},
+                )
+        return [by_index[s.index] for s in batch if s.index in by_index]
+
     async def one(batch: list[Segment]) -> tuple[int, list[SegmentNote], str | None]:
         async with semaphore:
             provider = chain[min(state["index"], len(chain) - 1)]
             try:
-                return batch[0].index, await _generate_note_batch(provider, batch, pacer=pacer), None
+                return batch[0].index, await notes_for_batch(provider, batch), None
             except LLMError as exc:
                 if exc.is_quota and state["index"] < len(chain) - 1:
                     state["index"] += 1
@@ -480,7 +521,7 @@ async def generate_segment_notes(
                         provider = chain[state["index"]]
                         return (
                             batch[0].index,
-                            await _generate_note_batch(provider, batch, pacer=pacer),
+                            await notes_for_batch(provider, batch),
                             None,
                         )
                     except LLMError as exc2:
