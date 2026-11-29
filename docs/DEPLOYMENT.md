@@ -87,9 +87,18 @@ http://localhost:8000/api/auth/google/callback   # local development
    `AGENT_API_URL=https://your-backend-host`, `AGENT_API_TOKEN=<same token>`.
 4. `lk agent deploy`, then check `lk agent status` and `lk agent logs`.
 
-The worker now fetches lecture orientation through
-`GET /api/internal/lectures/{id}/context` with the bearer token; no database
-file is needed inside the agent container.
+The worker uses the API instead of a local database for **both** orientation
+and grounding:
+
+- `GET /api/internal/lectures/{id}/context` — title, summary and topics.
+- `POST /api/internal/ground` — the real retrieval + rerank (the same path
+  the typed chat uses), scoped to the lecture owner from room metadata.
+
+`AGENT_API_URL` and `AGENT_API_TOKEN` must **both** be set on the deployed
+agent. If they are missing, the container opens an empty SQLite database and
+every question answers "That is not in this lecture", even when the lecture
+is fully indexed. The worker logs `no local retrieval candidates` with that
+hint; check `lk agent logs` first if you see that reply.
 
 ## GCP credits: should you self-host LiveKit?
 
