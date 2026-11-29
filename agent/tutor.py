@@ -456,14 +456,83 @@ class GroundingResult:
     note: str = ""
 
 
+async def _ground_locally(
+    lecture_id: str, question: str, owner_id: str | None
+) -> dict[str, Any]:
+    """Development path: this process shares the API's SQLite corpus."""
+    from app import db as db_mod
+
+    with db_mod.get_conn() as conn:
+        candidates = await fts.hybrid_search(
+            conn, question, lecture_id=lecture_id, owner_id=owner_id
+        )
+
+    if not candidates:
+        log.warning(
+            "no local retrieval candidates",
+            extra={
+                "lecture_id": lecture_id,
+                "hint": "a hosted agent needs AGENT_API_URL and AGENT_API_TOKEN",
+            },
+        )
+    candidates = fts.merge_adjacent(candidates)[:MAX_CONTEXT_SEGMENTS]
+    if not fts.looks_answerable(candidates):
+        return {"covered": False, "answer": "", "note": "The lecture does not cover this."}
+
+    result = await rerank.answer_grounded(question, candidates)
+    return {
+        "covered": result.covered,
+        "answer": result.answer,
+        "cited_segments": result.cited_segments,
+        "source_texts": [s.text for s in result.retrieved],
+        "note": result.note,
+    }
+
+
+async def _ground_via_api(
+    base: str, token: str, lecture_id: str, owner_id: str, question: str
+) -> dict[str, Any]:
+    """Hosted path: the API owns the corpus, so ask it to do the lookup."""
+    import httpx
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=5.0)) as client:
+        response = await client.post(
+            f"{base.rstrip('/')}/api/internal/ground",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "lecture_id": lecture_id,
+                "owner_id": owner_id,
+                "question": question,
+            },
+        )
+    if response.status_code == 404:
+        return {"covered": False, "answer": "", "note": "No such lecture."}
+    response.raise_for_status()
+    payload = response.json()
+    return {
+        "covered": bool(payload.get("covered")),
+        "answer": str(payload.get("answer") or ""),
+        "cited_segments": list(payload.get("cited_segments") or []),
+        "source_texts": [str(t) for t in (payload.get("source_texts") or [])],
+        "note": str(payload.get("note") or ""),
+    }
+
+
 async def look_up_in_lecture(
-    lecture_id: str | None, question: str, *, timings: TurnTimings | None = None
+    lecture_id: str | None,
+    question: str,
+    *,
+    owner_id: str | None = None,
+    timings: TurnTimings | None = None,
 ) -> GroundingResult:
     """Search the lecture for the answer to a question.
 
     This is the whole grounding rule in one place. If the lecture does not
     cover the question, the result says so -- and the tutor is told to say
     so too, rather than answering from its own knowledge.
+
+    A hosted agent has no copy of the corpus; with ``AGENT_API_URL`` and
+    ``AGENT_API_TOKEN`` set it asks the API to do the lookup instead.
     """
     if not lecture_id:
         return GroundingResult(
@@ -475,38 +544,36 @@ async def look_up_in_lecture(
     if timings is not None:
         timings.retrieval_start = time.monotonic()
 
-    from app import db as db_mod
-
     try:
-        with db_mod.get_conn() as conn:
-            candidates = await fts.hybrid_search(conn, question, lecture_id=lecture_id)
+        from app.config import get_settings
+
+        settings = get_settings()
+        if settings.agent_api_url and settings.agent_api_token:
+            if not owner_id:
+                return GroundingResult(
+                    covered=False,
+                    answer="",
+                    note="No lecture owner is set for this session.",
+                )
+            data = await _ground_via_api(
+                settings.agent_api_url,
+                settings.agent_api_token,
+                lecture_id,
+                owner_id,
+                question,
+            )
+        else:
+            data = await _ground_locally(lecture_id, question, owner_id)
     except Exception as exc:  # noqa: BLE001
         log.warning("retrieval failed", extra={"error": str(exc)[:200]})
-        if timings is not None:
-            timings.retrieval_end = time.monotonic()
         return GroundingResult(
             covered=False, answer="", note="The lecture could not be searched."
         )
+    finally:
+        if timings is not None:
+            timings.retrieval_end = time.monotonic()
 
-    if timings is not None:
-        timings.retrieval_end = time.monotonic()
-
-    candidates = fts.merge_adjacent(candidates)[:MAX_CONTEXT_SEGMENTS]
-    if not fts.looks_answerable(candidates):
-        return GroundingResult(
-            covered=False,
-            answer="",
-            note="The lecture does not cover this.",
-        )
-
-    result = await rerank.answer_grounded(question, candidates)
-    return GroundingResult(
-        covered=result.covered,
-        answer=result.answer,
-        cited_segments=result.cited_segments,
-        source_texts=[s.text for s in result.retrieved],
-        note=result.note,
-    )
+    return GroundingResult(**data)
 
 
 #: How many segments go into the model's context. The provider's
@@ -535,7 +602,10 @@ def make_lookup_tool(state: TutorState) -> Any:
     async def search_lecture(query: str) -> dict[str, Any]:
         state.question = query
         result = await look_up_in_lecture(
-            state.lecture_id, query, timings=state.timings
+            state.lecture_id,
+            query,
+            owner_id=state.user_id,
+            timings=state.timings,
         )
         if not result.covered:
             return {

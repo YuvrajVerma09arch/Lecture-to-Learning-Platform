@@ -766,3 +766,72 @@ class TestHostedAgentContext:
         state = tutor.TutorState(lecture_id="lec_missing", user_id="usr_alice")
         tutor.load_lecture_context(state)
         assert state.lecture_title == ""
+
+
+class TestHostedGrounding:
+    """The hosted agent has no SQLite corpus; it grounds through the API."""
+
+    @pytest.fixture
+    def api_settings(self, monkeypatch):
+        monkeypatch.setenv("AGENT_API_URL", "https://api.example.com")
+        monkeypatch.setenv("AGENT_API_TOKEN", "secret-token")
+        config_mod.reset_settings_cache()
+        yield
+        config_mod.reset_settings_cache()
+
+    def test_it_grounds_through_the_api_with_the_owner_id(self, api_settings, monkeypatch):
+        calls = []
+
+        class FakeResponse:
+            status_code = 200
+
+            def raise_for_status(self):
+                return None
+
+            def json(self):
+                return {
+                    "covered": True,
+                    "answer": "A base condition stops the recursion.",
+                    "cited_segments": [0],
+                    "source_texts": ["A base condition stops it."],
+                    "note": "",
+                }
+
+        class FakeClient:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def post(self, url, *, headers=None, json=None):
+                calls.append((url, headers, json))
+                return FakeResponse()
+
+        monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+        result = asyncio.run(
+            tutor.look_up_in_lecture(
+                "lec_72401ef0558648ed",
+                "what is a base condition",
+                owner_id="usr_21a8726ada884a65",
+            )
+        )
+
+        assert calls[0][0] == "https://api.example.com/api/internal/ground"
+        assert calls[0][1]["Authorization"] == "Bearer secret-token"
+        assert calls[0][2]["owner_id"] == "usr_21a8726ada884a65"
+        assert result.covered is True
+        assert result.answer == "A base condition stops the recursion."
+
+    def test_it_refuses_to_ground_without_an_owner(self, api_settings, monkeypatch):
+        def explode(*args, **kwargs):
+            raise AssertionError("no request without an owner id")
+
+        monkeypatch.setattr(httpx, "AsyncClient", explode)
+        result = asyncio.run(
+            tutor.look_up_in_lecture("lec_1", "what is recursion", owner_id=None)
+        )
+        assert result.covered is False
