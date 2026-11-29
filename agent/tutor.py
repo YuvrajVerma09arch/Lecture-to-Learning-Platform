@@ -148,13 +148,19 @@ def language_for_room(room_name: str, metadata: str | dict[str, Any] | None) -> 
 def user_id_from_room(metadata: str | dict[str, Any] | None) -> str | None:
     """The signed-in student the token was minted for, if it was recorded.
 
-    The API puts this in the room metadata because that is the only
-    orientation data guaranteed to exist when the worker starts, before the
-    student has joined. It is used for attribution, never for authorisation
-    inside the room.
+    The API puts this in agent dispatch metadata (and repeats it in room
+    metadata). It is used to scope the hosted agent's API lookup, never as
+    an authorisation decision inside the room.
     """
     parsed = _room_metadata(metadata)
     value = parsed.get("user_id") if parsed else None
+    return str(value) if value else None
+
+
+def lecture_id_from_metadata(metadata: str | dict[str, Any] | None) -> str | None:
+    """A lecture id carried in dispatch metadata, if present."""
+    parsed = _room_metadata(metadata)
+    value = parsed.get("lecture_id") if parsed else None
     return str(value) if value else None
 
 

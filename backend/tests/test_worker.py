@@ -9,6 +9,7 @@ green.
 
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -59,14 +60,25 @@ class TestSessionState:
         assert state.user_id == "usr_worker"
         assert state.lecture_title == "Worker Lecture"
 
+    def test_dispatch_metadata_supplies_the_owner_when_room_metadata_is_empty(self):
+        """The hosted worker sees empty room metadata; job metadata is the channel."""
+        state = worker.prepare_state(
+            "lecture-lec_worker-deadbeef",
+            "",
+            json.dumps({"language": "te-IN", "user_id": "usr_dispatch", "lecture_id": "lec_other"}),
+        )
+        assert state.user_id == "usr_dispatch"
+        assert state.language == "te-IN"
+        assert state.lecture_id == "lec_other"
+
     async def test_the_entrypoint_builds_the_agent_from_the_prepared_state(self, monkeypatch):
         state = tutor.TutorState(
             lecture_id="lec_worker", lecture_title="Worker Lecture", user_id="usr_worker"
         )
         prepared = []
 
-        def prepare(room_name, metadata):
-            prepared.append((room_name, metadata))
+        def prepare(room_name, metadata, job_metadata=None):
+            prepared.append((room_name, metadata, job_metadata))
             return state
 
         monkeypatch.setattr(worker, "configure_logging", lambda *_: None)
@@ -82,7 +94,8 @@ class TestSessionState:
         room = SimpleNamespace(name="lecture-lec_worker-deadbeef", metadata="")
         await worker.tutor_entrypoint(SimpleNamespace(room=room))
 
-        assert prepared == [(room.name, room.metadata)]
+        assert prepared == [(room.name, room.metadata, None)]
+        # A ctx without .job must not break the entrypoint.
         start.assert_awaited_once_with("session-lec_worker", "agent-lec_worker", room)
         markers.assert_awaited_once()
         assert markers.await_args.args[1] is state

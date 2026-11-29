@@ -42,6 +42,7 @@ from livekit.agents import AgentServer, JobContext, metrics  # noqa: E402
 from livekit.agents.voice import AgentSession  # noqa: E402
 from livekit.agents.voice.room_io import RoomOptions  # noqa: E402
 
+from app.config import get_settings  # noqa: E402
 from app.logging_setup import configure_logging, get_logger  # noqa: E402
 from app.retrieval import rerank  # noqa: E402
 
@@ -51,6 +52,7 @@ from .tutor import (  # noqa: E402
     build_agent,
     build_session,
     language_for_room,
+    lecture_id_from_metadata,
     lecture_id_from_room,
     load_lecture_context,
     user_id_from_room,
@@ -88,16 +90,27 @@ server = AgentServer(
 MARKER_TOPIC = "lecture-tutor-markers"
 
 
-def prepare_state(room_name: str, room_metadata: str | dict[str, Any] | None) -> TutorState:
+def prepare_state(
+    room_name: str,
+    room_metadata: str | dict[str, Any] | None,
+    job_metadata: str | dict[str, Any] | None = None,
+) -> TutorState:
     """Build the per-session state from the room, and ground it in the lecture.
 
-    Kept separate from the entrypoint so the one call that makes the
-    orientation possible is a plain function an offline test can exercise.
+    Dispatch metadata is the primary channel: the hosted worker receives an
+    empty ``ctx.room.metadata`` in production, while the job metadata is
+    guaranteed to be present. Room metadata remains a fallback for local
+    sessions and older tokens.
     """
     state = TutorState()
     state.lecture_id = lecture_id_from_room(room_name)
-    state.language = language_for_room(room_name, room_metadata)
-    state.user_id = user_id_from_room(room_metadata)
+    state.language = language_for_room(room_name, job_metadata or room_metadata)
+    state.user_id = user_id_from_room(job_metadata) or user_id_from_room(room_metadata)
+    metadata_lecture = lecture_id_from_metadata(job_metadata) or lecture_id_from_metadata(
+        room_metadata
+    )
+    if metadata_lecture:
+        state.lecture_id = metadata_lecture
     load_lecture_context(state)
     return state
 
@@ -113,7 +126,8 @@ async def tutor_entrypoint(ctx: JobContext) -> None:
 
     # What the lecture is about, before the student says anything: the
     # agent is built below, and its instructions read these fields.
-    state = prepare_state(ctx.room.name, ctx.room.metadata)
+    job_metadata = getattr(getattr(ctx, "job", None), "metadata", None)
+    state = prepare_state(ctx.room.name, ctx.room.metadata, job_metadata)
 
     log.info(
         "tutor session starting",
@@ -123,6 +137,9 @@ async def tutor_entrypoint(ctx: JobContext) -> None:
             "language": state.language,
             "lecture_title": state.lecture_title,
             "user_id": state.user_id,
+            "grounding_source": "api"
+            if get_settings().agent_api_url and get_settings().agent_api_token
+            else "db",
         },
     )
 
