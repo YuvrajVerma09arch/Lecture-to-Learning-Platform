@@ -228,6 +228,11 @@ class TurnTimings:
             "llm_ttft_s": gap(self.retrieval_end, self.llm_first_token),
             "llm_total_s": gap(self.llm_first_token, self.llm_complete),
             "tts_ttfb_s": gap(self.llm_complete, self.tts_first_byte),
+            # The number that matters for streaming: speech from the first
+            # generated token, not from the end of the answer. Negative when
+            # the first byte precedes the completion event (sentence-level
+            # TTS), which is the case we are trying to move earlier.
+            "token_to_audio_s": gap(self.llm_first_token, self.tts_first_byte),
             "end_to_voice_s": gap(self.end_of_speech, self.tts_first_byte),
         }
 
@@ -792,6 +797,51 @@ def build_stt(language: str) -> stt.STT:
     )
 
 
+#: A cleaned sentence always ends with speech punctuation and a space.
+#: Flushing only on that shape never speaks a half-finished phrase.
+_SENTENCE_TAIL = re.compile(r"[.!?।॥][\"')\]]*\s+$")
+
+
+class _EagerSentenceStream:
+    """Release a sentence as soon as it is complete, not one boundary later.
+
+    The stock buffered stream emits its first token only after a *second*
+    sentence boundary arrives (or the answer ends), which delays the first
+    audible byte by roughly one sentence of generation. The cleaner already
+    hands us one complete sentence per push, so a flush on that push is safe.
+    """
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def push_text(self, text: str) -> None:
+        self._inner.push_text(text)
+        if _SENTENCE_TAIL.search(text):
+            self._inner.flush()
+
+    def flush(self) -> None:
+        self._inner.flush()
+
+    def end_input(self) -> None:
+        self._inner.end_input()
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
+
+    def __aiter__(self) -> Any:
+        return self._inner.__aiter__()
+
+    def __anext__(self) -> Any:
+        return self._inner.__anext__()
+
+
+class _EagerSentenceTokenizer(tokenize.blingfire.SentenceTokenizer):
+    """A tokenizer whose streams speak at the first sentence boundary."""
+
+    def stream(self, *, language: str | None = None) -> Any:  # noqa: ANN401
+        return _EagerSentenceStream(super().stream(language=language))
+
+
 def build_tts(language: str) -> tts.StreamAdapter:
     """The Gnani Timbre TTS for a language, wrapped to speak incrementally.
 
@@ -819,7 +869,7 @@ def build_tts(language: str) -> tts.StreamAdapter:
     )
     return tts.StreamAdapter(
         tts=gnani_tts,
-        sentence_tokenizer=tokenize.blingfire.SentenceTokenizer(retain_format=True),
+        sentence_tokenizer=_EagerSentenceTokenizer(retain_format=True),
     )
 
 

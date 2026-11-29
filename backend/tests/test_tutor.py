@@ -363,7 +363,7 @@ class TestSessionConstruction:
         assert tutor.build_tts("gu-IN")._wrapped_tts._opts.voice == "Falak"
         assert tutor.build_tts("hi-IN")._wrapped_tts._opts.voice == "Nalini"
 
-    async def test_the_first_sentence_leaves_before_the_answer_finishes(self):
+    async def test_the_first_sentence_leaves_on_its_own_boundary(self):
         adapter = tutor.build_tts("hi-IN")
         stream = adapter._sentence_tokenizer.stream()
 
@@ -376,15 +376,19 @@ class TestSessionConstruction:
                     return out
                 out.append(ev.token)
 
-        stream.push_text("Namaste. This is ")
-        # a partial sentence is held back: nothing has reached the TTS yet
+        # The cleaner emits one complete sentence per piece. It reaches the
+        # TTS on that piece, not one sentence boundary later.
+        stream.push_text("Namaste. This is a test sentence. ")
+        assert await drain(1.0) == ["Namaste. This is a test sentence."]
+        stream.push_text("A base condition stops the recursion. ")
+        assert await drain(1.0) == ["A base condition stops the recursion."]
+
+        # A fragment without a sentence terminator is still held back, so
+        # the voice never speaks half a phrase.
+        stream.push_text("And the next clause ")
         assert await drain(0.05) == []
-        stream.push_text("ek test sentence. Aur ek ")
-        # the first sentence leaves BEFORE end_input -- synthesis starts
-        # while the LLM is still generating the rest of the answer
-        assert await drain(1.0) == ["Namaste. This is ek test sentence."]
         stream.end_input()
-        assert await drain(1.0) == [" Aur ek "]
+        assert await drain(1.0) == ["And the next clause "]
 
 
 async def _cleaned(chunks: list[str]) -> list[str]:
