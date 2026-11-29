@@ -839,3 +839,31 @@ class TestHostedGrounding:
             tutor.look_up_in_lecture("lec_1", "what is recursion", owner_id=None)
         )
         assert result.covered is False
+
+
+class TestGroundingErrorsAreHonest:
+    """An outage must never be reported as 'not in this lecture'."""
+
+    def test_instructions_distinguish_an_error_from_a_verdict(self):
+        text = tutor.INSTRUCTIONS.lower()
+        assert "reports an error" in text
+        assert "cannot reach the lecture" in text
+        assert "never turn an error into" in text
+
+    def test_a_missing_lecture_id_is_an_error(self):
+        result = asyncio.run(tutor.look_up_in_lecture(None, "what is recursion"))
+        assert result.covered is False
+        assert result.error
+
+    def test_the_tool_passes_the_error_to_the_model(self, monkeypatch):
+        async def failing(*args, **kwargs):
+            return tutor.GroundingResult(
+                covered=False, answer="", note="bad", error="backend unreachable"
+            )
+
+        monkeypatch.setattr(tutor, "look_up_in_lecture", failing)
+        state = tutor.TutorState(lecture_id="lec_1", user_id="usr_1")
+        tool = tutor.make_lookup_tool(state)
+        # The function tool exposes the wrapped callable.
+        payload = asyncio.run(tool("what is recursion"))
+        assert payload["error"] == "backend unreachable"

@@ -176,6 +176,7 @@ Language:
 Grounding:
 - Questions about the lecture come only from the lecture: call search_lecture first. Without a search, you do not know.
 - If the lecture does not cover it, that is the whole reply: "That is not in this lecture." Give the verdict and stop -- no reason, no excuse, and no mention of what you searched or have not looked at. Never guess, and never fill the gap with general knowledge.
+- If search_lecture reports an error instead of a covered verdict, the lecture could not be consulted at all: say "I cannot reach the lecture right now. Please try again in a moment." Never turn an error into "That is not in this lecture".
 - If the lecturer referred to something shown on a board or a slide that was not spoken, say that the visual material is needed. Never reconstruct it.
 - Be encouraging and direct. No filler, no praise for the question, no preamble."""
 
@@ -459,6 +460,10 @@ class GroundingResult:
     cited_segments: list[int] = field(default_factory=list)
     source_texts: list[str] = field(default_factory=list)
     note: str = ""
+    #: Set when the lecture could not be consulted at all, as opposed to
+    #: a successful search that found no support. Never reported as
+    #: "not covered" to the student -- that would hide an outage.
+    error: str = ""
 
 
 async def _ground_locally(
@@ -511,7 +516,12 @@ async def _ground_via_api(
             },
         )
     if response.status_code == 404:
-        return {"covered": False, "answer": "", "note": "No such lecture."}
+        return {
+            "covered": False,
+            "answer": "",
+            "note": "No such lecture.",
+            "error": f"The lecture API rejected the lookup ({response.status_code}). Check the owner id and the deployment token.",
+        }
     response.raise_for_status()
     payload = response.json()
     return {
@@ -544,6 +554,7 @@ async def look_up_in_lecture(
             covered=False,
             answer="",
             note="No lecture is selected for this session.",
+            error="No lecture id reached the worker (check the room name).",
         )
 
     if timings is not None:
@@ -559,6 +570,7 @@ async def look_up_in_lecture(
                     covered=False,
                     answer="",
                     note="No lecture owner is set for this session.",
+                    error="The room carried no user id; the hosted agent cannot query the lecture.",
                 )
             data = await _ground_via_api(
                 settings.agent_api_url,
@@ -572,7 +584,10 @@ async def look_up_in_lecture(
     except Exception as exc:  # noqa: BLE001
         log.warning("retrieval failed", extra={"error": str(exc)[:200]})
         return GroundingResult(
-            covered=False, answer="", note="The lecture could not be searched."
+            covered=False,
+            answer="",
+            note="The lecture could not be searched.",
+            error=f"Lookup failed: {str(exc)[:120]}",
         )
     finally:
         if timings is not None:
@@ -613,11 +628,14 @@ def make_lookup_tool(state: TutorState) -> Any:
             timings=state.timings,
         )
         if not result.covered:
-            return {
+            payload: dict[str, Any] = {
                 "covered": False,
                 "answer": "",
                 "note": result.note or "The lecture does not cover this question.",
             }
+            if result.error:
+                payload["error"] = result.error
+            return payload
         return {
             "covered": True,
             "answer": result.answer,
