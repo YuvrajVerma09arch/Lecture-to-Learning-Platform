@@ -147,7 +147,11 @@ export function App() {
               </main>
             }
           >
+            // Keyed on the lecture, like Flashcards: switching lectures
+            // closes the old room instead of leaving the voice session
+            // grounded in the previous lecture.
             <Chat
+              key={selectedId ?? "none"}
               lectureId={selectedId}
               lectures={list}
               onNavigate={navigate}
