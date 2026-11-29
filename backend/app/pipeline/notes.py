@@ -339,6 +339,98 @@ async def generate_segment_note(
     )
 
 
+#: How many segment notes share one model call. Four keeps a reply near
+#: 640 output tokens -- under the measured 1,000/minute free-tier budget --
+#: while cutting the notes workload from nine calls to three.
+BATCH_SEGMENT_NOTES = 4
+
+
+async def _generate_note_batch(
+    llm: Any,
+    segments: list[Segment],
+    *,
+    pacer: _Pacer | None = None,
+    max_attempts: int = 3,
+) -> list[SegmentNote]:
+    """Generate and validate the notes for a small batch of segments.
+
+    The provider returns one ``SegmentNotePayload`` per input segment, in
+    the same order. The factory's batch schema wraps and unwraps that list
+    for providers that cannot accept a bare array.
+    """
+    blocks = []
+    for segment in segments:
+        prompt = _segment_prompt(segment).replace(
+            "Return the structured note for this segment.",
+            f"Return the note for segment {segment.index}.",
+        )
+        blocks.append(prompt)
+    prompt = (
+        "\n\n---\n\n".join(blocks)
+        + f"\n\nReturn {len(segments)} notes, in the same order as the segments above."
+    )
+    last_error = ""
+    last_kind = ErrorKind.UNKNOWN
+
+    for attempt in range(max_attempts):
+        try:
+            if pacer is not None:
+                await pacer.wait()
+            reply = await complete_json(
+                llm,
+                prompt=prompt,
+                system=SEGMENT_SYSTEM,
+                schema=list[SegmentNotePayload],
+            )
+            data = reply.data or []
+            if not isinstance(data, list) or len(data) != len(segments):
+                raise LLMError(
+                    f"Expected {len(segments)} notes, got {len(data) if isinstance(data, list) else type(data).__name__}",
+                    kind=ErrorKind.SHAPE,
+                )
+        except LLMError as exc:
+            if not exc.retryable:
+                raise
+            last_error, last_kind = str(exc), exc.kind
+            delay = RETRY_DELAY_SECONDS * (attempt + 1)
+            if exc.kind in (ErrorKind.RATE_LIMIT, ErrorKind.SERVER):
+                delay = RATE_LIMIT_RETRY_SECONDS * (2**attempt)
+            if exc.retry_after_seconds:
+                delay = max(delay, exc.retry_after_seconds + 1.0)
+            await asyncio.sleep(delay)
+            continue
+
+        notes: list[SegmentNote] = []
+        problems: list[str] = []
+        for segment, payload in zip(segments, data, strict=True):
+            note = SegmentNote(
+                segment_index=segment.index,
+                heading=str(payload.get("heading") or "").strip(),
+                explanation=str(payload.get("explanation") or "").strip(),
+                key_terms=[str(t).strip() for t in (payload.get("key_terms") or []) if str(t).strip()],
+                equations=[str(e).strip() for e in (payload.get("equations") or []) if str(e).strip()],
+                visual_dependent=segment.visual_dependent,
+                uncertainty_note=str(payload.get("uncertainty_note") or "").strip(),
+            )
+            notes.append(note)
+            problems.extend(_validate_segment_note(note, segment))
+        if not problems:
+            return notes
+
+        last_error = "; ".join(problems)
+        log.warning(
+            "segment note batch rejected, retrying",
+            extra={"segments": [s.index for s in segments], "attempt": attempt + 1, "problems": last_error},
+        )
+        await asyncio.sleep(RETRY_DELAY_SECONDS * (attempt + 1))
+
+    raise LLMError(
+        f"Could not produce valid notes for segments {[s.index for s in segments]} "
+        f"after {max_attempts} attempts: {last_error}",
+        kind=last_kind,
+    )
+
+
 async def generate_segment_notes(
     segments: list[Segment],
     *,
@@ -363,51 +455,49 @@ async def generate_segment_notes(
     # a provider fails in a way another provider can fix.
     state = {"index": 0}
 
-    async def one(segment: Segment) -> tuple[int, SegmentNote | None, str | None]:
+    batches = [
+        segments[i : i + BATCH_SEGMENT_NOTES]
+        for i in range(0, len(segments), BATCH_SEGMENT_NOTES)
+    ]
+
+    async def one(batch: list[Segment]) -> tuple[int, list[SegmentNote], str | None]:
         async with semaphore:
-            # Pick the provider for this call. The chain only advances
-            # when a provider fails in a way another provider can fix.
             provider = chain[min(state["index"], len(chain) - 1)]
             try:
-                return (
-                    segment.index,
-                    await generate_segment_note(provider, segment, pacer=pacer),
-                    None,
-                )
+                return batch[0].index, await _generate_note_batch(provider, batch, pacer=pacer), None
             except LLMError as exc:
                 if exc.is_quota and state["index"] < len(chain) - 1:
                     state["index"] += 1
                     log.warning(
                         "notes provider quota exhausted, switching to the fallback",
                         extra={
-                            "segment_index": segment.index,
+                            "segments": [s.index for s in batch],
                             "error_kind": exc.kind,
                             "error": str(exc)[:200],
                         },
                     )
-                    # Retry this segment on the next provider.
                     try:
                         provider = chain[state["index"]]
                         return (
-                            segment.index,
-                            await generate_segment_note(provider, segment, pacer=pacer),
+                            batch[0].index,
+                            await _generate_note_batch(provider, batch, pacer=pacer),
                             None,
                         )
                     except LLMError as exc2:
-                        return segment.index, None, str(exc2)
-                return segment.index, None, str(exc)
+                        return batch[0].index, [], str(exc2)
+                return batch[0].index, [], str(exc)
 
-    results = await asyncio.gather(*(one(s) for s in segments))
+    results = await asyncio.gather(*(one(batch) for batch in batches))
     notes: list[SegmentNote] = []
-    for index, note, error in sorted(results, key=lambda r: r[0]):
-        if note is not None:
-            notes.append(note)
+    for first_index, produced, error in sorted(results, key=lambda r: r[0]):
+        if produced:
+            notes.extend(produced)
         else:
             log.error(
-                "segment note failed",
-                extra={"segment_index": index, "error": (error or "")[:200]},
+                "segment notes failed",
+                extra={"first_segment_index": first_index, "error": (error or "")[:200]},
             )
-    return notes
+    return sorted(notes, key=lambda note: note.segment_index)
 
 
 def _merge_prompt(segments: list[Segment], notes: list[SegmentNote]) -> str:

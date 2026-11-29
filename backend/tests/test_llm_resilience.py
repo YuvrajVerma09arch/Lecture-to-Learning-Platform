@@ -85,14 +85,18 @@ class _QuotaExhaustedLLM(FakeLLM):
 class TestProviderFallback:
     async def test_a_quota_error_switches_to_the_fallback_provider(self):
         primary = _QuotaExhaustedLLM()
-        fallback = FakeLLM(
-            default={
-                "heading": "Networks",
-                "explanation": "An explanation long enough to be useful.",
+        def note(i: int) -> dict:
+            return {
+                "heading": f"Networks {i}",
+                "explanation": f"An explanation for segment {i}, long enough to be useful.",
                 "key_terms": [],
                 "equations": [],
                 "uncertainty_note": "",
             }
+        fallback = FakeLLM(
+            # Batching sends several segments in one call; the fake must
+            # answer with the same list shape a real provider returns.
+            default=[note(i) for i in range(3)]
         )
         segments = [
             Segment(index=i, start_seconds=i * 60, end_seconds=i * 60 + 45,
@@ -253,3 +257,27 @@ class TestStructuredOutput:
             await factory.complete_json(fake, prompt="p", schema=AnswerPayload)
 
         assert excinfo.value.kind == ErrorKind.SHAPE
+
+
+class TestNotesCallBudget:
+    async def test_eight_segments_use_two_model_calls_instead_of_eight(self):
+        from app.pipeline.notes import generate_segment_notes
+
+        note = {
+            "heading": "A heading",
+            "explanation": "An explanation long enough to pass validation.",
+            "key_terms": [],
+            "equations": [],
+            "uncertainty_note": "",
+        }
+        fake = FakeLLM(default=[dict(note) for _ in range(4)])
+        segments = [
+            Segment(index=i, start_seconds=i * 60, end_seconds=i * 60 + 45,
+                    text=f"Segment {i} text.")
+            for i in range(8)
+        ]
+
+        produced = await generate_segment_notes(segments, llm=fake)
+
+        assert len(fake.calls) == 2  # two batches of four
+        assert [n.segment_index for n in produced] == list(range(8))

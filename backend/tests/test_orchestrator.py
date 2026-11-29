@@ -94,7 +94,9 @@ def fake_llms(monkeypatch):
         "equations": [],
         "uncertainty_note": "",
     }
-    segment_llm = FakeLLM(default=note)
+    # Segment notes are batched per model call, so the fake answers with
+    # the list shape a provider returns (one note for this one-topic lecture).
+    segment_llm = FakeLLM(default=[dict(note)])
     merge_llm = FakeLLM(
         default={
             "title": "Test Lecture",
