@@ -529,6 +529,77 @@
       0 0 4px color-mix(in srgb, var(--color-cyan) 70%, transparent),
       0 0 12px color-mix(in srgb, var(--color-cyan) 40%, transparent);
   }
+
+  /* The voice orb: a stepped pixel halo, not a blurred gradient ball.
+   * --orb-level is written from the live signal by VoiceOrb.tsx. */
+  .orb {
+    --orb-level: 0;
+    --orb-core: var(--color-accent);
+    --orb-halo: var(--color-accent);
+    position: relative;
+    display: inline-block;
+    width: 44px;
+    height: 44px;
+    flex: none;
+    border: var(--pixel) solid var(--color-strong-line);
+    background: color-mix(in srgb, var(--orb-core) 80%, var(--color-canvas-deep));
+    box-shadow:
+      0 0 calc(6px + 10px * var(--orb-level))
+        color-mix(in srgb, var(--orb-halo) 65%, transparent),
+      0 0 calc(14px + 22px * var(--orb-level))
+        color-mix(in srgb, var(--orb-halo) 35%, transparent),
+      inset 0 0 0 var(--pixel) color-mix(in srgb, var(--orb-core) 40%, transparent);
+    image-rendering: pixelated;
+    transform: scale(calc(1 + 0.12 * var(--orb-level)));
+    transition: transform 120ms steps(2, end), background 120ms steps(2, end);
+  }
+
+  .orb--off {
+    --orb-core: var(--color-strong-line);
+    --orb-halo: var(--color-line);
+    opacity: 0.65;
+    box-shadow: inset 0 0 0 var(--pixel) var(--color-strong-line);
+  }
+
+  .orb--connecting {
+    --orb-core: var(--color-cyan);
+    --orb-halo: var(--color-cyan);
+    animation: orb-breathe 1.4s steps(3, end) infinite;
+  }
+
+  .orb--waiting {
+    --orb-core: var(--color-cyan);
+    --orb-halo: var(--color-cyan);
+    opacity: 0.8;
+    animation: orb-breathe 2.4s steps(3, end) infinite;
+  }
+
+  .orb--listening {
+    --orb-core: var(--color-cyan);
+    --orb-halo: var(--color-cyan);
+  }
+
+  .orb--thinking {
+    --orb-core: var(--color-accent);
+    --orb-halo: var(--color-accent);
+    animation: orb-breathe 1.6s steps(4, end) infinite;
+  }
+
+  .orb--speaking {
+    --orb-core: var(--color-ok);
+    --orb-halo: var(--color-cyan);
+  }
+
+  .orb--interrupted {
+    --orb-core: var(--color-warn);
+    --orb-halo: var(--color-warn);
+  }
+
+  .orb--error {
+    --orb-core: var(--color-danger);
+    --orb-halo: var(--color-danger);
+    animation: blink 0.8s steps(2, end) infinite;
+  }
 }
 
 /* ------------------------------------------------------------------
@@ -633,6 +704,12 @@
   50% { transform: translateY(-6px); }
 }
 
+/* Stepped, never eased: the halo changes in four hard frames. */
+@keyframes orb-breathe {
+  0%, 100% { filter: brightness(0.85); }
+  50% { filter: brightness(1.35); }
+}
+
 /* ------------------------------------------------------------------
  * Reduced motion: stop every animation, keep every layout.
  * ------------------------------------------------------------------ */
@@ -641,8 +718,18 @@
   .app-bg::after,
   .blink,
   .marquee > span,
-  .float {
+  .float,
+  .orb,
+  .orb--connecting,
+  .orb--waiting,
+  .orb--thinking,
+  .orb--error {
     animation: none !important;
+  }
+
+  .orb {
+    transform: none;
+    transition: none;
   }
 
   .btn {

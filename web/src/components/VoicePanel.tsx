@@ -7,6 +7,7 @@
  */
 import { AudioMeter } from "./AudioMeter";
 import { ErrorState } from "./States";
+import { VoiceOrb } from "./VoiceOrb";
 import type { LiveKitRoom } from "../hooks/useLiveKitRoom";
 import { SESSION_LANGUAGES } from "../lib/languages";
 
@@ -36,13 +37,16 @@ export function VoicePanel({
         </span>
       </div>
 
-      <p
-        aria-live="polite"
-        aria-atomic="true"
-        className="well mt-2 px-3 py-2 text-sm text-body"
-      >
-        {state}
-      </p>
+      <div className="mt-2 flex items-center gap-3">
+        <VoiceOrb room={room} />
+        <p
+          aria-live="polite"
+          aria-atomic="true"
+          className="well flex-1 px-3 py-2 text-sm text-body"
+        >
+          {state}
+        </p>
+      </div>
 
       {room.interrupted ? (
         <p className="well mt-2 border-l-4 border-l-accent px-3 py-2 text-sm text-accent-ink">
