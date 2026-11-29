@@ -255,3 +255,21 @@ class TestSilenceDetection:
         assert silences, "expected at least one detected silence"
         # The gap is around the 2s mark.
         assert any(1.5 <= s.start <= 2.5 for s in silences)
+
+
+class TestSingleChunkFastPath:
+    def test_a_file_that_fits_in_one_chunk_reuses_the_transcoded_audio(self, tmp_path: Path):
+        source = _make_audio(tmp_path / "short.mp3", seconds=4.0)
+        chunks = ingest.split_audio(source, tmp_path / "chunks", target_bytes=8_000_000)
+        assert len(chunks) == 1
+        # No copy and no re-encode: the chunk IS the source file.
+        assert chunks[0].path == source
+        assert chunks[0].start_seconds == 0.0
+        assert chunks[0].size_bytes == source.stat().st_size
+        assert chunks[0].duration_seconds > 0
+
+    def test_a_larger_file_still_gets_real_chunks(self, tmp_path: Path):
+        source = _make_audio(tmp_path / "long.mp3", seconds=12.0)
+        chunks = ingest.split_audio(source, tmp_path / "chunks", target_bytes=20_000)
+        assert len(chunks) > 1
+        assert all(chunk.path != source for chunk in chunks)

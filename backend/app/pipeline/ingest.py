@@ -463,6 +463,29 @@ def split_audio(
     media = probe_media(src)
     total_size = src.stat().st_size
 
+    # Single-chunk fast path. ``transcode_for_gnani`` has already produced a
+    # 16 kHz mono MP3 at the target bitrate. When it fits in one chunk,
+    # ``plan_chunks`` returns a whole-file span and never looks at the
+    # silences, so detecting them would be wasted work and re-encoding the
+    # file to itself would add a second lossy generation. Return the
+    # transcoded file directly: same duration, same size, one fewer pass.
+    if total_size <= target_bytes and total_size <= settings.gnani_max_file_bytes:
+        log.info(
+            "single chunk reuses the transcoded audio",
+            extra={"size_bytes": total_size, "duration_seconds": round(media.duration_seconds, 2)},
+        )
+        return [
+            Chunk(
+                index=0,
+                path=src,
+                start_seconds=0.0,
+                duration_seconds=media.duration_seconds,
+                size_bytes=total_size,
+                cut_at_silence=False,
+                silence_score=0.0,
+            )
+        ]
+
     if silences is None:
         silences = detect_silences(src)
 
