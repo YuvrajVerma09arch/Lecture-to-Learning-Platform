@@ -328,11 +328,16 @@ class TestLiveKitToken:
         assert video["canSubscribe"] is True
         assert claims["exp"] > claims["nbf"]
 
-        # The token dispatches the tutor when the room is created.
+        # The token dispatches the tutor when the room is created. Dispatch
+        # metadata is the reliable channel for the owner id: room metadata
+        # has been observed empty in the hosted worker.
         agents = claims.get("roomConfig", {}).get("agents", [])
         assert [agent.get("agentName") for agent in agents] == [
             livekit_api.AGENT_NAME
         ]
+        dispatch = json.loads(agents[0]["metadata"])
+        assert dispatch["user_id"] == "anonymous"
+        assert dispatch["lecture_id"] == seeded_lecture
 
     def test_two_mints_never_share_a_room(self, client, seeded_lecture):
         rooms = set()

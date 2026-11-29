@@ -130,7 +130,22 @@ async def mint_token(
         # so the agent arrives with the student rather than early.
         at = at.with_room_config(
             api.RoomConfiguration(
-                agents=[api.RoomAgentDispatch(agent_name=AGENT_NAME)],
+                agents=[
+                    api.RoomAgentDispatch(
+                        agent_name=AGENT_NAME,
+                        # Dispatch metadata is guaranteed to reach the agent
+                        # at job time. Room metadata has been observed empty
+                        # in the hosted worker, so the owner id is repeated
+                        # here; the worker prefers this channel.
+                        metadata=json.dumps(
+                            {
+                                "language": language,
+                                "user_id": identity,
+                                "lecture_id": request.lecture_id,
+                            }
+                        ),
+                    )
+                ],
                 metadata=json.dumps({"language": language, "user_id": identity}),
             )
         )
