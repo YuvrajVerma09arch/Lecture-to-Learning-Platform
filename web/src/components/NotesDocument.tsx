@@ -71,12 +71,14 @@ interface NotesContextValue {
   activeSpan: SourceSpan | null;
   onToggleSource: (span: SourceSpan) => void;
   segments: Segment[];
+  lectureId: string;
 }
 
 const NotesContext = createContext<NotesContextValue>({
   activeSpan: null,
   onToggleSource: () => undefined,
   segments: [],
+  lectureId: "",
 });
 
 function hastText(node?: HastNode): string {
@@ -123,7 +125,7 @@ function Heading3({ node, children }: { node?: HastNode; children?: ReactNode })
 }
 
 function Paragraph({ node, children }: { node?: HastNode; children?: ReactNode }) {
-  const { activeSpan, onToggleSource, segments } = useContext(NotesContext);
+  const { activeSpan, onToggleSource, segments, lectureId } = useContext(NotesContext);
   const span = parseSourceSpan(hastText(node));
   if (!span) return <p className="mt-4 leading-7 text-body">{children}</p>;
 
@@ -150,7 +152,12 @@ function Paragraph({ node, children }: { node?: HastNode; children?: ReactNode }
         </span>
       </button>
       {active ? (
-        <SourceExcerpt start={span.start} end={span.end} segments={segments} />
+        <SourceExcerpt
+          start={span.start}
+          end={span.end}
+          segments={segments}
+          lectureId={lectureId}
+        />
       ) : null}
     </div>
   );
@@ -247,13 +254,15 @@ export function NotesDocument({
   segments,
   activeSpan,
   onToggleSource,
+  lectureId,
 }: {
   markdown: string;
   segments: Segment[];
   activeSpan: SourceSpan | null;
   onToggleSource: (span: SourceSpan) => void;
+  lectureId: string;
 }) {
-  const context: NotesContextValue = { activeSpan, onToggleSource, segments };
+  const context: NotesContextValue = { activeSpan, onToggleSource, segments, lectureId };
   const needsMath = useMemo(() => hasMath(markdown), [markdown]);
   const [mathReady, setMathReady] = useState(() => katex !== null);
 

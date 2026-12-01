@@ -100,6 +100,9 @@ export const api = {
 
   notes: (id: string) => request<NotesPayload>(`/api/lectures/${id}/notes`),
 
+  /** Same-origin URL for the cached recording; the browser seeks with Range. */
+  lectureAudioUrl: (id: string) => `/api/lectures/${encodeURIComponent(id)}/audio`,
+
   ask: (question: string, lectureId: string | null, topK = 20) =>
     request<ChatAnswer>("/api/chat", {
       method: "POST",

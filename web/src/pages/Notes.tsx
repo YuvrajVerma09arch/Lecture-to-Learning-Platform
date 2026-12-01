@@ -158,6 +158,7 @@ export function Notes({
               segments={payload.segments}
               activeSpan={activeSpan}
               onToggleSource={toggleSource}
+              lectureId={lectureId ?? ""}
             />
           </div>
         </div>
