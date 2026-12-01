@@ -7,7 +7,7 @@ export function ChatAnswerCard({
   onOpenSource,
 }: {
   answer: ChatAnswer;
-  onOpenSource: (seconds: number) => void;
+  onOpenSource: (seconds: number, lectureId: string) => void;
 }) {
   return (
     <div className="card border-l-4 border-l-accent px-3 py-3">
@@ -34,7 +34,7 @@ export function ChatAnswerCard({
               <li key={segment.id} className="text-sm text-body">
                 <button
                   type="button"
-                  onClick={() => onOpenSource(segment.start_seconds)}
+                  onClick={() => onOpenSource(segment.start_seconds, segment.lecture_id)}
                   className="link font-mono text-xs"
                 >
                   {formatTime(segment.start_seconds)}

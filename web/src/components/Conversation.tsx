@@ -24,7 +24,7 @@ export function Conversation({
   onOpenSource,
 }: {
   items: ConversationItem[];
-  onOpenSource: (seconds: number) => void;
+  onOpenSource: (seconds: number, lectureId: string) => void;
 }) {
   return (
     <section aria-labelledby="conversation-heading" className="mt-5">

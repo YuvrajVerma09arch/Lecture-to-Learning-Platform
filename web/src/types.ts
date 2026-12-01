@@ -56,6 +56,7 @@ export interface NotesPayload {
 
 export interface RetrievedSegment {
   id: number;
+  lecture_id: string;
   seq: number;
   start_seconds: number;
   end_seconds: number;

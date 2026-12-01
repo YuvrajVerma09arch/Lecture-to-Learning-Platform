@@ -296,6 +296,23 @@ class TestChatIsolation:
         assert seen["owner_id"] == alice.id
         assert seen["lecture_id"] == alice_lec
 
+    def test_a_course_wide_question_still_uses_my_scope(self, students: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        alice, _ = students
+        seen: dict[str, Any] = {}
+
+        async def hybrid(conn: Any, query: str, **kwargs: Any) -> list:
+            seen.update(kwargs)
+            return []
+
+        monkeypatch.setattr(chat_api.fts, "hybrid_search", hybrid)
+        payload = alice.client.post(
+            "/api/chat", json={"question": "Where did we cover recursion?"}
+        ).json()
+
+        assert payload["covered"] is False
+        assert seen["owner_id"] == alice.id
+        assert seen["lecture_id"] is None
+
 
 # --------------------------------------------------------------------------
 # Search: real FTS index, embeddings stubbed to keep the lexical stage only

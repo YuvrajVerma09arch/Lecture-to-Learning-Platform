@@ -35,6 +35,7 @@ export function Chat({
   const sessionLanguage =
     pickedLanguage ?? defaultLanguage(lecture?.language_code);
   const room = useLiveKitRoom(lectureId, sessionLanguage);
+  const [allLectures, setAllLectures] = useState(false);
   const [question, setQuestion] = useState("");
   const [pending, setPending] = useState(false);
   const [answer, setAnswer] = useState<ChatAnswer | null>(null);
@@ -77,7 +78,7 @@ export function Chat({
 
   const ask = async (textOverride?: string) => {
     const text = (textOverride ?? question).trim();
-    if (!text || !lectureId || pending) return;
+    if (!text || (!allLectures && !lectureId) || pending) return;
     lastQuestion.current = text;
     setPending(true);
     setAskError(null);
@@ -87,7 +88,7 @@ export function Chat({
       { kind: "question", id: `q-${Date.now()}`, at: Date.now(), text },
     ]);
     try {
-      const result = await api.ask(text, lectureId);
+      const result = await api.ask(text, allLectures ? null : lectureId);
       setAnswer(result);
       setItems((current) => [
         ...current,
@@ -102,7 +103,7 @@ export function Chat({
     }
   };
 
-  if (!lectureId) {
+  if (!lectureId && !allLectures) {
     return (
       <main id="main" className="mx-auto max-w-3xl px-4 py-6">
         <h1 className="sr-only">Doubt chat</h1>
@@ -120,11 +121,41 @@ export function Chat({
         <span className="text-accent">▸</span> Doubt chat
       </h1>
       <p className="mt-1 text-sm text-muted">
-        {lecture ? `About ${lecture.title}. ` : ""}
-        Speak to the tutor, or type your question.
+        {allLectures
+          ? "Searching every lecture you own. The answer cites the lecture it came from."
+          : lecture
+            ? `About ${lecture.title}. `
+            : ""}
+        {allLectures ? "Type your question." : "Speak to the tutor, or type your question."}
       </p>
 
-      {processing ? (
+      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Search scope">
+        <button
+          type="button"
+          aria-pressed={!allLectures}
+          onClick={() => setAllLectures(false)}
+          className={allLectures ? "chip" : "chip chip-accent"}
+        >
+          This lecture
+        </button>
+        <button
+          type="button"
+          aria-pressed={allLectures}
+          onClick={() => setAllLectures(true)}
+          className={allLectures ? "chip chip-accent" : "chip"}
+        >
+          All my lectures
+        </button>
+      </div>
+
+      {allLectures ? (
+        <div className="mt-4 well px-3 py-2 text-sm text-body">
+          Voice tutoring stays with one lecture; pick “This lecture” to speak.
+          In this mode every answer is text and sources jump to their own lecture.
+        </div>
+      ) : null}
+
+      {!allLectures && processing ? (
         <div className="card mt-4 px-4 py-5">
           <p className="eyebrow">Waiting for the lecture</p>
           <p className="mt-2 max-w-prose text-sm text-muted">
@@ -135,18 +166,20 @@ export function Chat({
         </div>
       ) : (
         <>
+          {allLectures ? null : (
           <VoicePanel
             room={room}
             language={sessionLanguage}
             onLanguageChange={setPickedLanguage}
           />
+          )}
 
           <div ref={transcriptRef}>
             <Conversation
               items={merged}
-              onOpenSource={(seconds) =>
+              onOpenSource={(seconds, sourceLectureId) =>
                 onNavigate("/notes", {
-                  lecture: lectureId,
+                  lecture: sourceLectureId,
                   source: String(Math.round(seconds)),
                 })
               }

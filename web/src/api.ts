@@ -100,10 +100,14 @@ export const api = {
 
   notes: (id: string) => request<NotesPayload>(`/api/lectures/${id}/notes`),
 
-  ask: (question: string, lectureId: string, topK = 20) =>
+  ask: (question: string, lectureId: string | null, topK = 20) =>
     request<ChatAnswer>("/api/chat", {
       method: "POST",
-      body: JSON.stringify({ question, lecture_id: lectureId, top_k: topK }),
+      body: JSON.stringify({
+        question,
+        ...(lectureId ? { lecture_id: lectureId } : {}),
+        top_k: topK,
+      }),
     }),
 
   search: (q: string, lectureId?: string) => {
