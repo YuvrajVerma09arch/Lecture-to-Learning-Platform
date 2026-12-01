@@ -14,6 +14,7 @@ import { lectureParam, useRoute } from "./lib/router";
 import { Flashcards } from "./pages/Flashcards";
 import { LoginScreen } from "./pages/LoginScreen";
 import { Notes } from "./pages/Notes";
+import { Study } from "./pages/Study";
 import { Upload } from "./pages/Upload";
 
 // The chat screen pulls in the LiveKit client, which is a large
@@ -24,12 +25,13 @@ const Chat = lazy(() =>
 
 const NAV = [
   { path: "/notes", label: "Notes" },
+  { path: "/study", label: "Exam sprint" },
   { path: "/flashcards", label: "Flashcards" },
   { path: "/chat", label: "Doubt chat" },
   { path: "/upload", label: "Upload" },
 ];
 
-const SCREENS = ["/notes", "/flashcards", "/chat", "/upload"];
+const SCREENS = ["/notes", "/study", "/flashcards", "/chat", "/upload"];
 
 /** A lecture is only finished once it has stopped moving. */
 const isSettled = (status: string) => status === "ready" || status === "failed";
@@ -194,6 +196,8 @@ export function App() {
             lectures={list}
             onNavigate={navigate}
           />
+        ) : path === "/study" ? (
+          <Study />
         ) : path === "/upload" ? (
           <Upload lectures={list} onUploaded={uploaded} />
         ) : (

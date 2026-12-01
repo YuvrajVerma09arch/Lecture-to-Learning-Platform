@@ -121,10 +121,15 @@ export const api = {
       }),
     }),
 
-  flashcards: (lectureId: string) =>
-    request<{ cards: Flashcard[]; count: number }>(
-      `/api/flashcards?lecture_id=${encodeURIComponent(lectureId)}`,
-    ),
+  flashcards: (lectureId?: string, dueOnly = false) => {
+    const params = new URLSearchParams();
+    if (lectureId) params.set("lecture_id", lectureId);
+    if (dueOnly) params.set("due_only", "true");
+    const query = params.toString();
+    return request<{ cards: Flashcard[]; count: number }>(
+      `/api/flashcards${query ? `?${query}` : ""}`,
+    );
+  },
 
   generateFlashcards: (lectureId: string, count = 20) =>
     request<{ lecture_id: string; generated: number; added: number; total: number }>(

@@ -93,11 +93,14 @@ export interface LivekitToken {
 export interface Flashcard {
   id: string;
   lecture_id: string;
+  lecture_title: string;
   question: string;
   answer: string;
+  segment_ids: string[];
   due_at: number;
   is_due: boolean;
   repetitions: number;
+  lapses: number;
   ease: number;
 }
 
