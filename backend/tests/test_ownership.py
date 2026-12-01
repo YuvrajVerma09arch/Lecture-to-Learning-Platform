@@ -238,6 +238,16 @@ class TestLectureVisibility:
 # --------------------------------------------------------------------------
 
 
+class TestAudioIsolation:
+    def test_a_foreign_lecture_cannot_replay_audio(self, students: Any) -> None:
+        alice, bob = students
+        alice_lec, _ = _seed_lecture(alice.id, marker=ALICE_MARKER)
+        missing = bob.client.get(f"/api/lectures/{alice_lec}/audio")
+        unknown = bob.client.get("/api/lectures/lec_does_not_exist/audio")
+        assert missing.status_code == unknown.status_code == 404
+        assert missing.json() == unknown.json()
+
+
 class TestChatIsolation:
     def test_a_foreign_lecture_is_404_before_retrieval_runs(
         self, students: Any, monkeypatch: pytest.MonkeyPatch
