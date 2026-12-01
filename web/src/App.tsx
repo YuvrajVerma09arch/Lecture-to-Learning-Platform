@@ -7,6 +7,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { api } from "./api";
 import { AppHeader } from "./components/AppHeader";
 import { LectureBar } from "./components/LectureBar";
+import { ProcessingScreen } from "./components/ProcessingScreen";
 import { ErrorState } from "./components/States";
 import { useAsync } from "./hooks/useAsync";
 import { lectureParam, useRoute } from "./lib/router";
@@ -49,6 +50,15 @@ export function App() {
 
   const path: string = SCREENS.includes(route.path) ? route.path : "/notes";
 
+  // Detail carries the real stage rows. Poll only while this lecture is
+  // unsettled; once ready, the normal screen owns the data.
+  const selected = list.find((lecture) => lecture.id === selectedId) ?? null;
+  const needsDetail = Boolean(selectedId) && !isSettled(selected?.status ?? "");
+  const detail = useAsync(
+    () => (selectedId ? api.lecture(selectedId) : Promise.resolve(null)),
+    [selectedId],
+  );
+
   // A bare URL has no screen of its own; send it to the notes.
   useEffect(() => {
     if (route.path !== "/" && !SCREENS.includes(route.path)) {
@@ -61,11 +71,15 @@ export function App() {
   // the bar climbs from "processing" to "ready" without a reload. A
   // refresh, not a reload: the screen must not flicker every few seconds.
   const processing = list.some((lecture) => !isSettled(lecture.status));
+  // A requested lecture that is not in the list yet still needs polling:
+  // the row is created in the upload request, but the first list fetch can
+  // race it. Without this, an empty list means no timer and a frozen UI.
+  const waitingForLecture = Boolean(requested) && !list.some((l) => l.id === requested);
   useEffect(() => {
-    if (!processing) return;
+    if (!processing && !waitingForLecture) return;
     const timer = window.setInterval(() => lectures.refresh(), 5000);
     return () => window.clearInterval(timer);
-  }, [processing, lectures.refresh]);
+  }, [processing, waitingForLecture, lectures.refresh]);
 
   const selectLecture = (id: string) => {
     navigate(path, { lecture: id });
@@ -76,11 +90,12 @@ export function App() {
     window.location.assign("/");
   };
 
-  // The upload returns before any work starts, so the student goes
-  // straight to the notes, where the new lecture's stages are shown.
-  const uploaded = () => {
+  // The id comes back with the accepted upload, so put it in the URL:
+  // reloading during transcription must land on this lecture, not on
+  // whichever one happens to be first in the list.
+  const uploaded = (lectureId: string) => {
     lectures.reload();
-    navigate("/notes");
+    navigate("/notes", { lecture: lectureId });
   };
 
   // Sign-in is only a gate when it is configured: in open mode `user` is
@@ -137,6 +152,19 @@ export function App() {
           <main className="mx-auto max-w-5xl px-4 py-6">
             <ErrorState error={lectures.error} onRetry={lectures.reload} />
           </main>
+        ) : needsDetail ? (
+          <ProcessingScreen
+            lecture={selected}
+            detail={detail.data}
+            detailState={
+              detail.status === "loading"
+                ? "loading"
+                : detail.status === "error"
+                  ? "error"
+                  : "ready"
+            }
+            onRefresh={detail.refresh}
+          />
         ) : path === "/chat" ? (
           <Suspense
             fallback={

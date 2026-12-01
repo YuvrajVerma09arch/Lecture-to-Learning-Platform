@@ -18,9 +18,9 @@ export interface Lecture {
 }
 
 export interface StageState {
-  stage: string;
   status: string;
-  detail?: string;
+  detail: string | null;
+  updated_at?: number;
 }
 
 export interface CreditUsage {
@@ -30,7 +30,7 @@ export interface CreditUsage {
 }
 
 export interface LectureDetail extends Lecture {
-  stages: StageState[];
+  stages: Record<string, StageState>;
   segment_count: number;
   visual_dependent_count: number;
   recent_credit_usage: CreditUsage[];
@@ -135,6 +135,7 @@ export interface AuthState {
 /** What `POST /api/lectures/upload` answers once the file is accepted. */
 export interface UploadAccepted {
   status: string;
+  lecture_id: string;
   filename: string;
   size_bytes: number;
 }

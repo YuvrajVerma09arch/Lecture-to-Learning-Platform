@@ -27,7 +27,7 @@ export function Upload({
   onUploaded,
 }: {
   lectures: Lecture[];
-  onUploaded: () => void;
+  onUploaded: (lectureId: string) => void;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [title, setTitle] = useState("");
@@ -47,8 +47,12 @@ export function Upload({
     setBusy(true);
     setError(null);
     try {
-      await api.upload(file, title.trim() || titleFromFilename(file.name), language);
-      onUploaded();
+      const accepted = await api.upload(
+        file,
+        title.trim() || titleFromFilename(file.name),
+        language,
+      );
+      onUploaded(accepted.lecture_id);
     } catch (err) {
       // The backend's own sentence is the useful one; anything else
       // gets the generic message ApiError already carries.

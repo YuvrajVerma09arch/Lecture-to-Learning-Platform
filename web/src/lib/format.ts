@@ -53,9 +53,14 @@ export function nodeText(node: ReactNode): string {
 
 /** Human labels for the pipeline's status values. */
 export const STATUS_LABELS: Record<string, string> = {
+  uploaded: "Waiting to start",
   pending: "Waiting to start",
   processing: "Processing",
   transcribing: "Transcribing",
+  transcribed: "Finding topics",
+  segmenting: "Finding topics",
+  segmented: "Writing notes",
+  noting: "Writing notes",
   notes: "Writing notes",
   ready: "Ready",
   failed: "Failed",
