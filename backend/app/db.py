@@ -518,9 +518,17 @@ def set_stage(
 
 def get_stage_states(conn: sqlite3.Connection, lecture_id: str) -> dict[str, dict[str, Any]]:
     rows = conn.execute(
-        "SELECT stage, status, detail FROM stage_state WHERE lecture_id=?", (lecture_id,)
+        "SELECT stage, status, detail, updated_at FROM stage_state WHERE lecture_id=?",
+        (lecture_id,),
     ).fetchall()
-    return {r["stage"]: {"status": r["status"], "detail": r["detail"]} for r in rows}
+    return {
+        r["stage"]: {
+            "status": r["status"],
+            "detail": r["detail"],
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    }
 
 
 def transcript_key(
