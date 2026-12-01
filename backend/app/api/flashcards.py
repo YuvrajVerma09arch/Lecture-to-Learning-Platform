@@ -8,6 +8,7 @@ anything cleverer would be harder to trust than to use.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -115,7 +116,7 @@ async def list_cards(
         # Scoped through the lecture's owner: without it, the deck view
         # with no lecture id would show every student's cards.
         sql = (
-            "SELECT f.* FROM flashcards f "
+            "SELECT f.*, l.title AS lecture_title FROM flashcards f "
             "JOIN lectures l ON l.id = f.lecture_id WHERE l.owner_id = ?"
         )
         params: list[Any] = [user["id"]]
@@ -151,11 +152,16 @@ async def list_cards(
             {
                 "id": card["id"],
                 "lecture_id": card["lecture_id"],
+                "lecture_title": card["lecture_title"],
                 "question": card["question"],
                 "answer": card["answer"],
+                # Provenance: the exact moments this card came from, so a
+                # mixed queue can jump to the source lecture and timestamp.
+                "segment_ids": json.loads(card["segment_ids"] or "[]"),
                 "due_at": due_at,
                 "is_due": due_at <= now,
                 "repetitions": review["repetitions"] if review else 0,
+                "lapses": review["lapses"] if review else 0,
                 "ease": review["ease"] if review else DEFAULT_EASE,
             }
         )
