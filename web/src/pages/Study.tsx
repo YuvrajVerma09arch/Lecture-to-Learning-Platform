@@ -73,7 +73,10 @@ export function Study() {
     try {
       await api.reviewCard(card.id, quality);
       if (queue && position + 1 >= queue.length) {
-        setQueue([]);
+        // Advance past the end; keep the queue so the summary can report
+        // how many cards were actually revised.
+        setPosition(position + 1);
+        setRevealed(false);
       } else {
         setPosition(position + 1);
         setRevealed(false);

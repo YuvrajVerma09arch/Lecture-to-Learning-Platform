@@ -200,6 +200,12 @@ async def review_card(
             repetitions, ease, request.quality, interval
         )
         due_at = time.time() + new_interval * 24 * 3600
+        # Compute lapses in Python so a first "Again" counts too. The old
+        # SQL applied the increment only in ON CONFLICT, so the very first
+        # wrong answer was recorded as zero misses.
+        new_lapses = (review["lapses"] if review else 0) + (
+            1 if request.quality < 3 else 0
+        )
 
         conn.execute(
             """INSERT INTO flashcard_reviews
@@ -207,18 +213,16 @@ async def review_card(
                VALUES (?,?,?,?,?,?,?)
                ON CONFLICT(flashcard_id) DO UPDATE SET
                  ease=excluded.ease, interval_days=excluded.interval_days,
-                 repetitions=excluded.repetitions,
-                 lapses=excluded.lapses + (CASE WHEN ? < 3 THEN 1 ELSE 0 END),
+                 repetitions=excluded.repetitions, lapses=excluded.lapses,
                  due_at=excluded.due_at, last_reviewed_at=excluded.last_reviewed_at""",
             (
                 card_id,
                 new_ease,
                 new_interval,
                 new_reps,
-                review["lapses"] if review else 0,
+                new_lapses,
                 due_at,
                 time.time(),
-                request.quality,
             ),
         )
         conn.commit()

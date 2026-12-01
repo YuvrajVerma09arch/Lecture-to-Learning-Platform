@@ -362,3 +362,29 @@ class TestDeckIsolation:
                 ids,
             ).fetchall()
             assert rows == []
+
+
+class TestLapses:
+    def test_the_first_wrong_grade_counts_as_a_lapse(self, lecture):
+        """A first 'Again' must increment lapses, not just later ones."""
+        from fastapi.testclient import TestClient
+
+        from app.main import app
+
+        with db_mod.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO flashcards (id, lecture_id, question, answer, segment_ids, created_at) "
+                "VALUES ('fc_lapse', ?, 'Lapse?', 'A.', '[]', 0)",
+                (lecture,),
+            )
+
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/flashcards/fc_lapse/review", json={"quality": 1}
+            )
+        assert response.status_code == 200, response.text
+        with db_mod.get_conn() as conn:
+            row = conn.execute(
+                "SELECT lapses FROM flashcard_reviews WHERE flashcard_id='fc_lapse'"
+            ).fetchone()
+        assert row["lapses"] == 1

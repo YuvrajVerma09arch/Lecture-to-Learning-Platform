@@ -51,6 +51,13 @@ export function Chat({
     setPickedLanguage(null);
   }, [lectureId]);
 
+  // Leaving the voice lecture closes the room. The hook tears down on
+  // unmount only, so hiding VoicePanel alone would keep the microphone
+  // and a live agent session running with no visible stop control.
+  useEffect(() => {
+    if (allLectures && room.status !== "idle") void room.stop();
+  }, [allLectures, room]);
+
   useEffect(() => {
     const latest = items[items.length - 1];
     if (!latest) return;
