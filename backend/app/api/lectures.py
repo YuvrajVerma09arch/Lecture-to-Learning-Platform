@@ -141,9 +141,52 @@ async def upload_lecture(
         target.unlink(missing_ok=True)
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
+    # Create the lecture row in the request, before returning. Previously the
+    # row appeared only when the background pipeline reached its INSERT, so a
+    # reload in that window showed an empty list and the upload vanished.
+    # Re-uploading the same audio reuses the owner's existing row, matching
+    # the pipeline's deduplication rule.
+    source_hash = ingest_mod.content_hash(target)
+    media = ingest_mod.probe_media(target)
+    with db_mod.get_conn() as conn:
+        existing = conn.execute(
+            "SELECT id FROM lectures WHERE content_hash=? AND language_code=? "
+            "AND owner_id=? ORDER BY created_at LIMIT 1",
+            (source_hash, language_code, user["id"]),
+        ).fetchone()
+        lecture_id = existing["id"] if existing is not None else db_mod.new_id("lec")
+        if existing is None:
+            conn.execute(
+                "INSERT INTO lectures (id, title, original_filename, content_hash, "
+                "audio_seconds, language_code, status, owner_id, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    lecture_id,
+                    title,
+                    target.name,
+                    source_hash,
+                    media.duration_seconds,
+                    language_code,
+                    db_mod.STATUS_UPLOADED,
+                    user["id"],
+                    db_mod.now(),
+                    db_mod.now(),
+                ),
+            )
+        else:
+            conn.execute(
+                "UPDATE lectures SET title=?, status=?, updated_at=? WHERE id=?",
+                (title, db_mod.STATUS_UPLOADED, db_mod.now(), lecture_id),
+            )
+
     log.info(
         "lecture upload accepted",
-        extra={"size_bytes": size, "language_code": language_code, "title": title[:120]},
+        extra={
+            "size_bytes": size,
+            "language_code": language_code,
+            "title": title[:120],
+            "lecture_id": lecture_id,
+        },
     )
 
     background.add_task(
@@ -153,8 +196,14 @@ async def upload_lecture(
         language_code,
         user["id"],
         settings.is_admin(user.get("email", "")),
+        lecture_id,
     )
-    return {"status": "accepted", "filename": target.name, "size_bytes": size}
+    return {
+        "status": "accepted",
+        "lecture_id": lecture_id,
+        "filename": target.name,
+        "size_bytes": size,
+    }
 
 
 def _run_pipeline(
@@ -163,6 +212,7 @@ def _run_pipeline(
     language_code: str,
     owner_id: str,
     quota_exempt: bool = False,
+    lecture_id: str | None = None,
 ) -> None:
     """Run the pipeline off the request thread."""
     from ..logging_setup import configure_logging
@@ -177,6 +227,7 @@ def _run_pipeline(
                 language_code=language_code,
                 owner_id=owner_id,
                 quota_exempt=quota_exempt,
+                lecture_id=lecture_id,
             )
             log.info(
                 "lecture processed",

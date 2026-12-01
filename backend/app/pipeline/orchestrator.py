@@ -87,6 +87,7 @@ async def run_notes_pipeline(
     on_progress: Any = None,
     owner_id: str = "anonymous",
     quota_exempt: bool = False,
+    lecture_id: str | None = None,
 ) -> PipelineResult:
     """Ingest a lecture and produce notes.
 
@@ -128,7 +129,8 @@ async def run_notes_pipeline(
             (source_hash, language_code, owner_id),
         ).fetchone()
         if (
-            existing is None
+            lecture_id is None
+            and existing is None
             and not quota_exempt
             and settings.max_lectures_per_user > 0
         ):
@@ -171,7 +173,9 @@ async def run_notes_pipeline(
                 "AND owner_id=? ORDER BY created_at LIMIT 1",
                 (source_hash, language_code, owner_id),
             ).fetchone()
-            if row is not None:
+            if lecture_id is not None:
+                pass  # created in the upload request, already committed
+            elif row is not None:
                 lecture_id = row["id"]
             else:
                 lecture_id = new_id("lec")
@@ -195,25 +199,26 @@ async def run_notes_pipeline(
                 )
             transcript_segments = json.loads(cached["segments_json"])
         else:
-            lecture_id = new_id("lec")
-            conn.execute(
-                """INSERT INTO lectures
-                     (id, title, original_filename, content_hash, audio_seconds,
-                      language_code, status, owner_id, created_at, updated_at)
-                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                (
-                    lecture_id,
-                    title,
-                    source_path.name,
-                    source_hash,
-                    media.duration_seconds,
-                    language_code,
-                    STATUS_UPLOADED,
-                    owner_id,
-                    now(),
-                    now(),
-                ),
-            )
+            if lecture_id is None:
+                lecture_id = new_id("lec")
+                conn.execute(
+                    """INSERT INTO lectures
+                         (id, title, original_filename, content_hash, audio_seconds,
+                          language_code, status, owner_id, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        lecture_id,
+                        title,
+                        source_path.name,
+                        source_hash,
+                        media.duration_seconds,
+                        language_code,
+                        STATUS_UPLOADED,
+                        owner_id,
+                        now(),
+                        now(),
+                    ),
+                )
 
     if cached is not None:
         return await _continue_after_transcript(

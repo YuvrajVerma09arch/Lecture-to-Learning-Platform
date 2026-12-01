@@ -140,8 +140,22 @@ class TestLectures:
             data={"title": "Test Lecture", "language_code": "te-IN"},
         )
         assert response.status_code == 200
-        assert response.json()["status"] == "accepted"
+        payload = response.json()
+        assert payload["status"] == "accepted"
         assert started, "the pipeline should have been scheduled"
+
+        # The row must exist as soon as the request returns, so a reload
+        # during transcription still finds the upload.
+        from app import db as db_mod
+
+        with db_mod.get_conn() as conn:
+            row = conn.execute(
+                "SELECT status, owner_id FROM lectures WHERE id=?",
+                (payload["lecture_id"],),
+            ).fetchone()
+        assert row is not None
+        assert row["status"] == "uploaded"
+        assert row["owner_id"] == "anonymous"
 
     def test_upload_rejects_a_file_that_is_not_really_audio(self, client):
         # Right extension, wrong bytes: ffprobe cannot decode it, so the
