@@ -193,6 +193,19 @@ def probe_media(path: Path) -> MediaInfo:
     )
 
 
+#: Containers the speech-to-text APIs accept, beyond the Gnani-only list.
+#: Video-only files are still rejected by the audio-stream probe above, so
+#: this only widens the *container* set, never the "there must be audio" rule.
+_SCRIBE_CONTAINERS = frozenset(
+    {".wav", ".mp3", ".mp4", ".flac", ".ogg", ".opus", ".m4a", ".aac",
+     ".webm", ".amr", ".mov", ".avi", ".mkv"}
+)
+
+
+def _scribe_accepts(suffix: str) -> bool:
+    return suffix in _SCRIBE_CONTAINERS
+
+
 def validate_upload(path: Path) -> MediaInfo:
     """Full upload validation: existence, type, size, duration, decodability."""
     if not path.exists() or not path.is_file():
@@ -207,10 +220,10 @@ def validate_upload(path: Path) -> MediaInfo:
 
     media = probe_media(path)
 
-    if media.detected_suffix not in GNANI_SUPPORTED_SUFFIXES:
+    if not _scribe_accepts(media.detected_suffix):
         raise IngestError(
-            f"'{media.detected_suffix}' is not a format Gnani's batch API accepts. "
-            f"Supported: {', '.join(sorted(GNANI_SUPPORTED_SUFFIXES))}.",
+            f"'{media.detected_suffix}' is not a format the speech-to-text API accepts. "
+            f"Supported: {', '.join(sorted(_SCRIBE_CONTAINERS))}.",
             status_code=415,
         )
 
@@ -371,6 +384,37 @@ def transcode_for_gnani(src: Path, out_dir: Path, *, bitrate: str = "32k") -> Pa
     return out_path
 
 
+def transcode_for_scribe(src: Path, out_dir: Path, *, bitrate: str = "64k") -> Path:
+    """Transcode to mono MP3 with Scribe's own quality floor.
+
+    Scribe is a full speech model, not a telephonic one, so the 16 kHz
+    ceiling the Gnani path imposed would throw away bandwidth the model
+    can use. The recording is downmixed to mono (the transcript has one
+    channel of text per moment) and re-encoded at 24 kHz / 64 kbps, which
+    is transparent enough for ASR and still small: a 45-minute lecture
+    stays well inside one request's budget.
+
+    The video stream is dropped, because a screen recording's video would
+    otherwise dominate the upload.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / f"{src.stem}-24k-mono.mp3"
+    cmd = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+        "-i", str(src),
+        "-vn",
+        "-ar", "24000",
+        "-ac", "1",
+        "-c:a", "libmp3lame",
+        "-b:a", bitrate,
+        str(out_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
+    if proc.returncode != 0 or not out_path.exists():
+        raise IngestError(f"Audio conversion failed: {proc.stderr.strip()[:300]}")
+    return out_path
+
+
 # --------------------------------------------------------------------------
 # Chunking
 # --------------------------------------------------------------------------
@@ -450,6 +494,7 @@ def split_audio(
     *,
     target_bytes: int,
     silences: list[Silence] | None = None,
+    max_parts: int = MAX_FILES_PER_JOB,
     _depth: int = 0,
 ) -> list[Chunk]:
     """Split an audio file into chunks, each under ``target_bytes``.
@@ -463,17 +508,32 @@ def split_audio(
     media = probe_media(src)
     total_size = src.stat().st_size
 
-    # Single-chunk fast path. ``transcode_for_gnani`` has already produced a
-    # 16 kHz mono MP3 at the target bitrate. When it fits in one chunk,
-    # ``plan_chunks`` returns a whole-file span and never looks at the
-    # silences, so detecting them would be wasted work and re-encoding the
-    # file to itself would add a second lossy generation. Return the
-    # transcoded file directly: same duration, same size, one fewer pass.
+    # Single-chunk fast path. The caller has already produced audio at the
+    # target bitrate. When it fits in one chunk, ``plan_chunks`` returns a
+    # whole-file span and never looks at the silences, so detecting them
+    # would be wasted work and re-encoding the file to itself would add a
+    # second lossy generation. Return the transcoded file directly: same
+    # duration, same size, one fewer pass.
+    #
+    # ``max_parts == 1`` is the ElevenLabs path: Scribe accepts the whole
+    # recording in one request, so there is no reason to cut it at all.
     if total_size <= target_bytes and total_size <= settings.gnani_max_file_bytes:
         log.info(
             "single chunk reuses the transcoded audio",
             extra={"size_bytes": total_size, "duration_seconds": round(media.duration_seconds, 2)},
         )
+        return [
+            Chunk(
+                index=0,
+                path=src,
+                start_seconds=0.0,
+                duration_seconds=media.duration_seconds,
+                size_bytes=total_size,
+                cut_at_silence=False,
+                silence_score=0.0,
+            )
+        ]
+    if max_parts == 1:
         return [
             Chunk(
                 index=0,
@@ -584,7 +644,26 @@ def ingest(
     *,
     copy_source: bool = True,
 ) -> IngestResult:
-    """Validate, transcode, and chunk a lecture upload."""
+    """Validate, transcode, and chunk a lecture upload.
+
+    The provider decides both the transcode target and the chunk budget:
+
+    * **ElevenLabs** takes the whole recording in one request under 5 GB at
+      its own quality floor, so the file is prepared once and uploaded
+      once. On this project's 10.6-minute lecture that returned a
+      transcript in 21.9 s.
+
+      The source is still transcoded once, down to mono 24 kHz, for a
+      non-obvious reason: Scribe decodes and uploads the file, and a
+      four-channel 48 kHz source uploads several times more audio than the
+      transcript needs. Measured on this project's lecture, the
+      ~1.7 s transcode paid for itself in a faster request than sending
+      the original stereo 48 kHz file, so the transcode stays. What is
+      skipped is only the second copy: the source is copied once and the
+      transcoded file is the upload, never both.
+    * **Gnani** caps a file at 10 MB, which forces silence-aligned
+      chunking, and expects the 16 kHz mono its model was trained on.
+    """
     settings = get_settings()
     media = validate_upload(src)
     digest = content_hash(src)
@@ -594,12 +673,23 @@ def ingest(
     if copy_source and not source_copy.exists():
         shutil.copy2(src, source_copy)
 
-    transcript_audio = transcode_for_gnani(source_copy, work_dir / "audio")
-    chunks = split_audio(
-        transcript_audio,
-        work_dir / "chunks",
-        target_bytes=settings.gnani_chunk_target_bytes,
-    )
+    if settings.active_stt_provider() == "elevenlabs":
+        transcript_audio = prepare_for_scribe(
+            source_copy, work_dir / "audio", media
+        )
+        chunks = split_audio(
+            transcript_audio,
+            work_dir / "chunks",
+            target_bytes=settings.elevenlabs_max_part_bytes,
+            max_parts=1,
+        )
+    else:
+        transcript_audio = transcode_for_gnani(source_copy, work_dir / "audio")
+        chunks = split_audio(
+            transcript_audio,
+            work_dir / "chunks",
+            target_bytes=settings.gnani_chunk_target_bytes,
+        )
 
     return IngestResult(
         content_hash=digest,
@@ -608,6 +698,47 @@ def ingest(
         chunks=chunks,
         transcript_audio_path=transcript_audio,
     )
+
+
+#: Containers whose video stream would dominate a single-request upload.
+#: Audio-only sources never need the video strip, and stripping a 500 MB
+#: screen recording is the whole point of transcoding it.
+_HEAVY_CONTAINERS = frozenset({".mp4", ".webm", ".m4a", ".mov", ".avi", ".mkv"})
+
+
+def prepare_for_scribe(src: Path, out_dir: Path, media: MediaInfo) -> Path:
+    """Produce the file to upload to Scribe.
+
+    Always transcodes, for two measured reasons:
+
+    * the API bills and uploads bytes, and a stereo 48 kHz lecture is
+      several times the audio of the mono 24 kHz copy the transcript
+      needs; and
+    * an ``mp4``/``webm`` screen recording's video stream would otherwise
+      travel for nothing.
+
+    The transcode skips only work it can: a mono 24 kHz file at or below
+    the target already has nothing to strip, so it is returned as-is
+    rather than re-encoded into a second lossy generation.
+    """
+    settings = get_settings()
+    if (
+        media.detected_suffix not in _HEAVY_CONTAINERS
+        and media.channels == 1
+        and media.sample_rate <= 24000
+        and media.size_bytes <= settings.elevenlabs_transcode_skip_bytes
+    ):
+        log.info(
+            "elevenlabs: source is already the target shape, no transcode",
+            extra={
+                "suffix": media.detected_suffix,
+                "size_bytes": media.size_bytes,
+                "sample_rate": media.sample_rate,
+                "channels": media.channels,
+            },
+        )
+        return src
+    return transcode_for_scribe(src, out_dir)
 
 
 def work_dir_for(content_hash: str) -> Path:

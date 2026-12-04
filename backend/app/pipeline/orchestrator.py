@@ -55,6 +55,7 @@ from . import ingest as ingest_mod
 from . import notes as notes_mod
 from . import segment as segment_mod
 from . import transcribe as transcribe_mod
+from .stt_elevenlabs import ElevenLabsBatchClient
 
 log = get_logger(__name__)
 
@@ -108,10 +109,16 @@ async def run_notes_pipeline(
     t0 = time.monotonic()
     media = ingest_mod.validate_upload(source_path)
     source_hash = ingest_mod.content_hash(source_path)
-    # The cache key includes the language: it decides the script the
-    # transcript comes back in.
+    # The cache key includes the language and the model: the language
+    # decides the script the transcript comes back in, and the model
+    # decides the provider and quality, so both are part of the key.
+    transcribe_model = (
+        settings.elevenlabs_stt_model
+        if settings.active_stt_provider() == "elevenlabs"
+        else settings.gnani_stt_model
+    )
     digest = transcript_key(
-        source_hash, language_code=language_code, model=settings.gnani_stt_model
+        source_hash, language_code=language_code, model=transcribe_model
     )
     work_dir = ingest_mod.work_dir_for(source_hash)
     timings["ingest"] = time.monotonic() - t0
@@ -260,15 +267,19 @@ async def run_notes_pipeline(
         )
 
     # --- Transcribe -------------------------------------------------------
-    progress("transcribe", f"submitting {len(work.chunks)} chunk(s) to Gnani")
+    provider = settings.active_stt_provider()
+    progress("transcribe", f"submitting {len(work.chunks)} part(s) to {provider}")
     t0 = time.monotonic()
     with get_conn() as conn:
         set_status(conn, lecture_id, STATUS_TRANSCRIBING)
         set_stage(conn, lecture_id, STAGE_TRANSCRIBE, "running",
-                  f"{len(work.chunks)} chunk(s)")
+                  f"{len(work.chunks)} part(s)")
 
     try:
-        client = transcribe_mod.GnaniBatchClient()
+        if provider == "elevenlabs":
+            client = ElevenLabsBatchClient()
+        else:
+            client = transcribe_mod.GnaniBatchClient()
         result = await client.transcribe(
             [c.path for c in work.chunks],
             language_code=language_code,
@@ -287,7 +298,9 @@ async def run_notes_pipeline(
 
     if not result.segments:
         await _mark_failed(lecture_id, STAGE_TRANSCRIBE, "no transcript segments returned")
-        raise PipelineError("Gnani returned no transcript for this recording")
+        raise PipelineError(
+            f"{provider.title()} returned no transcript for this recording"
+        )
 
     # --- Commit the transcript -------------------------------------------
     # This happens before any downstream stage, so a later failure cannot
@@ -303,7 +316,7 @@ async def run_notes_pipeline(
             audio_seconds=media.duration_seconds,
             segments=segment_dicts,
             full_text=result.full_text,
-            model=settings.gnani_stt_model,
+            model=transcribe_model,
             gnani_job_id=result.job_id,
         )
         record_credit(

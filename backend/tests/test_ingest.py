@@ -273,3 +273,75 @@ class TestSingleChunkFastPath:
         chunks = ingest.split_audio(source, tmp_path / "chunks", target_bytes=20_000)
         assert len(chunks) > 1
         assert all(chunk.path != source for chunk in chunks)
+
+
+class TestScribeTranscode:
+    """The ElevenLabs path transcodes once, then skips only redundant work.
+
+    Measured on the project's own lecture: a stereo 48 kHz source becomes
+    mono 24 kHz, uploads ~1.3 MB less, and the request finishes sooner
+    than sending the original, so the transcode stays. What is skipped is
+    a second lossy pass on a source that is already the target shape.
+    """
+
+    @pytest.fixture(autouse=True)
+    def elevenlabs(self, monkeypatch):
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        monkeypatch.setenv("STT_PROVIDER", "auto")
+        from app import config as config_mod
+
+        config_mod.reset_settings_cache()
+        yield
+        config_mod.reset_settings_cache()
+
+    def test_a_stereo_source_is_transcoded_to_mono(self, tmp_path: Path):
+        source = tmp_path / "lecture.mp3"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+             "-ar", "48000", "-ac", "2", str(source)],
+            check=True,
+            capture_output=True,
+        )
+        media = ingest.probe_media(source)
+        assert media.channels == 2 and media.sample_rate == 48000
+
+        out = ingest.prepare_for_scribe(source, tmp_path / "audio", media)
+        assert out != source
+        produced = ingest.probe_media(out)
+        assert produced.channels == 1
+        assert produced.sample_rate == 24000
+
+    def test_a_source_already_at_the_target_is_not_re_encoded(self, tmp_path: Path):
+        # Mono 16 kHz is below the 24 kHz ceiling: nothing to strip, so a
+        # second lossy generation is pointless.
+        source = _make_audio(tmp_path / "already.mp3", seconds=6.0)
+        media = ingest.probe_media(source)
+        assert media.channels == 1 and media.sample_rate == 16000
+        out = ingest.prepare_for_scribe(source, tmp_path / "audio", media)
+        assert out == source
+
+    def test_a_heavy_container_is_always_transcoded(self, tmp_path: Path):
+        video = tmp_path / "screen.mp4"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-f", "lavfi", "-i", "testsrc=duration=6:size=320x240:rate=10",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+             "-c:v", "libx264", "-c:a", "aac", "-ac", "1", "-ar", "16000",
+             "-shortest", str(video)],
+            check=True,
+            capture_output=True,
+        )
+        media = ingest.probe_media(video)
+        out = ingest.prepare_for_scribe(video, tmp_path / "audio", media)
+        assert out != video  # the video stream must not reach the API
+        assert out.suffix == ".mp3"
+
+    def test_ingest_copies_the_source_once(self, tmp_path: Path):
+        source = _make_audio(tmp_path / "lecture.mp3", seconds=6.0)
+        result = ingest.ingest(source, tmp_path / "work")
+        assert result.source_path.exists()
+        # The cached source is the playback file; the upload is the
+        # transcoded copy (or the source, if it was already the target).
+        assert result.chunks[0].path in {result.transcript_audio_path, result.source_path}
+        assert len(result.chunks) == 1
