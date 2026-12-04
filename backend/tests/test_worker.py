@@ -83,7 +83,9 @@ class TestSessionState:
 
         monkeypatch.setattr(worker, "configure_logging", lambda *_: None)
         monkeypatch.setattr(worker, "prepare_state", prepare)
-        monkeypatch.setattr(worker, "build_session", lambda s: f"session-{s.lecture_id}")
+        monkeypatch.setattr(
+            worker, "build_session", lambda s, voice_id=None: f"session-{s.lecture_id}"
+        )
         monkeypatch.setattr(worker, "build_agent", lambda s: f"agent-{s.lecture_id}")
         start = AsyncMock()
         markers = AsyncMock()

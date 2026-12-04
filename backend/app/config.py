@@ -13,7 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .logging_setup import get_logger
@@ -51,6 +51,37 @@ class Settings(BaseSettings):
     gnani_api_key: str = Field(default="", repr=False)
     gnani_base_url: str = "https://api.vachana.ai"
     gnani_stt_model: str = "gnani-prisma-v2.5"
+
+    # --- ElevenLabs ---
+    # The competition this project was built for is over, so the default
+    # transcription and speech providers moved to ElevenLabs. Both aliases
+    # are read because the key has been written two ways in local .env
+    # files; the canonical name is ELEVENLABS_API_KEY.
+    elevenlabs_api_key: str = Field(
+        default="",
+        repr=False,
+        validation_alias=AliasChoices("ELEVENLABS_API_KEY", "ELEVEN_LAB_API_KEY"),
+    )
+    # Which provider transcribes and speaks. "auto" prefers ElevenLabs when
+    # its key is present and falls back to Gnani otherwise, so an existing
+    # deployment with only GNANI_API_KEY keeps working unchanged.
+    stt_provider: str = "auto"
+    tts_provider: str = "auto"
+    # Batch transcription of uploaded lectures.
+    elevenlabs_stt_model: str = "scribe_v3"
+    # Streaming transcription for the live tutor. The installed LiveKit
+    # plugin streams natively only for scribe_v2_realtime; it is the live
+    # model probed at ~1 s end-of-speech to committed transcript.
+    elevenlabs_stt_live_model: str = "scribe_v2_realtime"
+    # Speech synthesis for the live tutor. v4 turbo is ElevenLabs' real-time
+    # model: ~100 ms median latency and the 90+ language set that includes
+    # every Indian language this app offers.
+    elevenlabs_tts_model: str = "eleven_v4_turbo"
+    # The voice the tutor speaks with. A per-language override is read from
+    # ELEVENLABS_TTS_VOICE_<LANG> (e.g. ELEVENLABS_TTS_VOICE_HI_IN).
+    # The default is a premade female voice that works on every plan; the
+    # Indian-English library voices in `auditions/` need a paid plan.
+    elevenlabs_tts_voice: str = "hpp4J3VqNfWAUOO0d1Us"
 
     # --- LiveKit Cloud ---
     livekit_url: str = ""
@@ -99,6 +130,15 @@ class Settings(BaseSettings):
     # below this, with margin, so a chunk never lands on the boundary.
     gnani_max_file_bytes: int = 10 * 1024 * 1024
     gnani_chunk_target_bytes: int = 8 * 1024 * 1024
+    # ElevenLabs' batch API takes files under 5 GB. This is a *soft* part
+    # size: it only bounds how much work one failed request could waste,
+    # not a hard API limit, so it is set far above a typical lecture.
+    elevenlabs_max_part_bytes: int = 400 * 1024 * 1024
+    # A source already in mono at 24 kHz or lower and under this size is
+    # uploaded as-is instead of re-encoded into a second lossy generation.
+    # A stereo 48 kHz lecture still transcodes: the mono copy uploads
+    # several times fewer bytes and the request finishes sooner.
+    elevenlabs_transcode_skip_bytes: int = 20 * 1024 * 1024
     max_upload_bytes: int = 500 * 1024 * 1024
     max_audio_duration_seconds: int = 6 * 60 * 60
 
@@ -210,6 +250,47 @@ class Settings(BaseSettings):
 
     def has_gnani(self) -> bool:
         return bool(self.gnani_api_key)
+
+    def has_elevenlabs(self) -> bool:
+        return bool(self.elevenlabs_api_key)
+
+    def active_stt_provider(self) -> str:
+        """"elevenlabs" or "gnani" -- the provider that will transcribe.
+
+        ``stt_provider`` may pin one; "auto" prefers ElevenLabs when its key
+        is set, because that is the provider this app now defaults to. Gnani
+        stays as the fallback so an older deployment is not silently broken
+        by this switch.
+        """
+        choice = (self.stt_provider or "auto").strip().lower()
+        if choice in {"elevenlabs", "gnani"}:
+            return choice
+        return "elevenlabs" if self.has_elevenlabs() else "gnani"
+
+    def active_tts_provider(self) -> str:
+        """Same rule for the live tutor's voice."""
+        choice = (self.tts_provider or "auto").strip().lower()
+        if choice in {"elevenlabs", "gnani"}:
+            return choice
+        return "elevenlabs" if self.has_elevenlabs() else "gnani"
+
+    def has_transcription_provider(self) -> bool:
+        """Whether *some* provider can transcribe an upload."""
+        if self.active_stt_provider() == "elevenlabs":
+            return self.has_elevenlabs()
+        return self.has_gnani()
+
+    def elevenlabs_voice_for(self, language_code: str) -> str:
+        """The ElevenLabs voice id for a session language.
+
+        A per-language environment override wins, so a deployment can pin a
+        Hindi voice without editing code:
+
+            ELEVENLABS_TTS_VOICE_HI_IN=<voice_id>
+        """
+        normalized = (language_code or "").replace("-", "_").upper()
+        override = os.environ.get(f"ELEVENLABS_TTS_VOICE_{normalized}", "").strip()
+        return override or self.elevenlabs_tts_voice
 
     def has_google(self) -> bool:
         return bool(self.google_api_key)

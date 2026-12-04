@@ -6,6 +6,7 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "livekit-agents==1.8.8",
     "livekit-plugins-gnani==1.8.8",
+    "livekit-plugins-elevenlabs==1.8.8",
     "livekit-plugins-google==1.8.8",
     "livekit-plugins-groq==1.8.8",
     "fastapi>=0.115",
