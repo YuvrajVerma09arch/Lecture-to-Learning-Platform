@@ -72,8 +72,11 @@ async def upload_lecture(
     ``GET /api/lectures/{id}`` for the status.
     """
     settings = get_settings()
-    if not settings.has_gnani():
-        raise HTTPException(status_code=503, detail="GNANI_API_KEY is not configured")
+    if not settings.has_transcription_provider():
+        raise HTTPException(
+            status_code=503,
+            detail="No transcription provider is configured. Set ELEVENLABS_API_KEY.",
+        )
 
     # A quota on owned rows, checked before any bytes are written. Re-uploads
     # are safe: the pipeline reuses the lecture with the same source hash.

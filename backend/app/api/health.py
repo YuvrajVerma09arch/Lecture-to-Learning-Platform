@@ -49,7 +49,17 @@ async def ready() -> dict[str, Any]:
 
     # The providers are reported, but their absence does not make the
     # app unready: cached notes and text chat still work.
-    checks["gnani"] = {"ok": settings.has_gnani(), "required_for": "transcription"}
+    stt = settings.active_stt_provider()
+    checks["transcription"] = {
+        "ok": settings.has_transcription_provider(),
+        "provider": stt,
+        "required_for": "transcription",
+    }
+    checks["elevenlabs"] = {
+        "ok": settings.has_elevenlabs(),
+        "required_for": "transcription and voice",
+    }
+    checks["gnani"] = {"ok": settings.has_gnani(), "required_for": "legacy fallback"}
     checks["google"] = {"ok": settings.has_google(), "required_for": "notes generation"}
     checks["groq"] = {"ok": settings.has_groq(), "required_for": "conversational answers"}
     checks["livekit"] = {"ok": settings.has_livekit(), "required_for": "voice chat"}

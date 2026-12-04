@@ -41,6 +41,13 @@ def isolated_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DB_PATH", str(data_dir / "test.sqlite3"))
     # Dummy credentials: a mocked test must never reach a real provider.
     monkeypatch.setenv("GNANI_API_KEY", "test-gnani-key")
+    # The real .env carries a live ElevenLabs key, and this suite must not
+    # inherit it: an empty value wins over the file, so the provider chain
+    # in tests is Gnani (the one every fixture mocks) rather than a real
+    # API call that would spend credits.
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "")
+    monkeypatch.setenv("STT_PROVIDER", "gnani")
+    monkeypatch.setenv("TTS_PROVIDER", "gnani")
     monkeypatch.setenv("GOOGLE_API_KEY", "test-google-key")
     monkeypatch.setenv("GROQ_API_KEY", "test-groq-key")
     monkeypatch.setenv("LIVEKIT_URL", "wss://test.livekit.cloud")
