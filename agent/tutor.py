@@ -94,8 +94,8 @@ FALLBACK_VOICE = "Nalini"
 # ElevenLabs voices are multilingual: one voice keeps a consistent persona
 # across the languages v4 turbo supports, so a single id serves every
 # session language. The defaults are *premade* voices (they work on the
-# free plan); the Indian-English library voices audited in `auditions/`
-# need a paid plan and are selectable from the environment:
+# free plan); Indian-English library voices need a paid plan and are
+# selectable from the environment:
 #
 #   ELEVENLABS_TTS_VOICE          the default voice id
 #   ELEVENLABS_TTS_VOICE_HI_IN    overrides the voice for hi-IN, etc.
@@ -113,8 +113,7 @@ ELEVENLABS_VOICES: dict[str, str] = {
 #: ELEVENLABS_TTS_VOICE is never overridden by the table above.
 DEFAULT_ELEVENLABS_VOICE = "hpp4J3VqNfWAUOO0d1Us"
 
-#: Library voices (the genuine Indian-English set in ``auditions/``) need a
-#: paid plan. A voice in this set must be checked against the account before
+#: Library voices (the Indian-English set) need a paid plan. A voice in this set must be checked against the account before
 #: the session opens, or the first synthesis fails with 402 and the student
 #: hears nothing at all. Anything absent from this set is a premade voice
 #: and is assumed usable.

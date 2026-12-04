@@ -79,8 +79,8 @@ class Settings(BaseSettings):
     elevenlabs_tts_model: str = "eleven_v4_turbo"
     # The voice the tutor speaks with. A per-language override is read from
     # ELEVENLABS_TTS_VOICE_<LANG> (e.g. ELEVENLABS_TTS_VOICE_HI_IN).
-    # The default is a premade female voice that works on every plan; the
-    # Indian-English library voices in `auditions/` need a paid plan.
+    # The default is Bella, the chosen premade female voice; Indian-English
+    # library voices need a paid plan.
     elevenlabs_tts_voice: str = "hpp4J3VqNfWAUOO0d1Us"
 
     # --- LiveKit Cloud ---
