@@ -27,9 +27,15 @@ export function stageStatus(
 ): "done" | "running" | "failed" | "todo" {
   const value = stages?.[stage]?.status;
   if (value === "done" || value === "running" || value === "failed") return value;
-  // A cache hit produces no transcribe row; later rows imply it finished.
-  const index = STAGE_ORDER.indexOf(stage);
-  if (index > 0 && STAGE_ORDER.slice(0, index).some((s) => stages?.[s]?.status === "done")) {
+  // A skipped stage produces no row, and the only skip the pipeline makes
+  // is transcribe on a cache hit -- proven by any row after it. Every
+  // other stage is written "done" before its successor starts, so a
+  // missing row means it has not run yet; inferring backwards would show
+  // "Writing notes: done" while the pipeline was still transcribing.
+  if (
+    stage === "transcribe" &&
+    Boolean(stages?.["segment"] ?? stages?.["note"])
+  ) {
     return "done";
   }
   if (lecture?.status === "ready") return "done";
@@ -44,7 +50,7 @@ export function progressPercent(
   if (lecture?.status === "ready") return 100;
   const done = STAGE_ORDER.filter((s) => stageStatus(lecture, stages, s) === "done").length;
   const running = STAGE_ORDER.some((s) => stageStatus(lecture, stages, s) === "running");
-  return Math.min(100, done * 33 + (running ? 6 : 0));
+  return Math.min(100, Math.round(done * (100 / STAGE_ORDER.length)) + (running ? 6 : 0));
 }
 
 export interface BootLine {
@@ -76,6 +82,8 @@ export function activeStage(
   stages: Record<string, StageState> | undefined,
 ): StageName {
   return (
-    STAGE_ORDER.find((s) => stageStatus(lecture, stages, s) === "running") ?? "transcribe"
+    STAGE_ORDER.find((s) => stageStatus(lecture, stages, s) === "running") ??
+    STAGE_ORDER.find((s) => stageStatus(lecture, stages, s) === "todo") ??
+    "note"
   );
 }
