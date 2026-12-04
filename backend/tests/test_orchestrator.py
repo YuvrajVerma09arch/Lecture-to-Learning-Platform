@@ -207,6 +207,69 @@ class TestFullPipeline:
             rows = conn.execute("SELECT id FROM lectures").fetchall()
             assert len(rows) == 1
 
+    async def test_a_lecture_id_from_the_upload_is_not_clobbered(
+        self, tmp_path, fake_client, fake_llms
+    ):
+        """The regression behind the 0%-forever progress screen.
+
+        ``run_notes_pipeline`` is called from the upload request with the
+        id it already inserted. The pipeline used to reset that id to
+        ``None`` inside the cache-check block, then insert a *second* row
+        for the same audio. The upload's row stayed at ``uploaded`` with
+        no stage rows, so the progress screen had nothing to render and
+        sat at 0% even while the pipeline ran and completed.
+        """
+        audio = _make_audio(tmp_path / "lecture.mp3", seconds=6.0)
+
+        # Replicate the upload request: insert the row, then hand its id
+        # to the pipeline.
+        with db_mod.get_conn() as conn:
+            upload_id = db_mod.new_id("lec")
+            conn.execute(
+                "INSERT INTO lectures (id, title, original_filename, content_hash, "
+                "audio_seconds, language_code, status, owner_id, created_at, updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    upload_id,
+                    "Uploaded",
+                    audio.name,
+                    "upload-placeholder",
+                    6.0,
+                    "en-IN",
+                    db_mod.STATUS_UPLOADED,
+                    "anonymous",
+                    db_mod.now(),
+                    db_mod.now(),
+                ),
+            )
+            conn.commit()
+
+        result = await orchestrator.run_notes_pipeline(
+            audio,
+            title="Uploaded",
+            language_code="en-IN",
+            lecture_id=upload_id,
+        )
+
+        # The pipeline finished the upload's own row, not a second one.
+        assert result.lecture_id == upload_id
+        with db_mod.get_conn() as conn:
+            rows = conn.execute("SELECT id FROM lectures").fetchall()
+            assert [row["id"] for row in rows] == [upload_id]
+            lecture = conn.execute(
+                "SELECT status FROM lectures WHERE id=?", (upload_id,)
+            ).fetchone()
+            assert lecture["status"] == "ready"
+            # The stages landed on that row, which is what the progress
+            # screen reads.
+            stages = {
+                row["stage"]
+                for row in conn.execute(
+                    "SELECT stage FROM stage_state WHERE lecture_id=?", (upload_id,)
+                )
+            }
+        assert {"transcribe", "segment", "note"} <= stages
+
 
 class TestFailureIsolation:
     async def test_a_note_failure_preserves_the_transcript(self, tmp_path, fake_client, monkeypatch):

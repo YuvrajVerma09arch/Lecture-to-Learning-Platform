@@ -143,7 +143,6 @@ async def run_notes_pipeline(
                 )
 
         cached = cached_transcript(conn, digest)
-        lecture_id = None
 
         if cached is not None:
             log.info(
@@ -198,27 +197,28 @@ async def run_notes_pipeline(
                     ),
                 )
             transcript_segments = json.loads(cached["segments_json"])
-        else:
-            if lecture_id is None:
-                lecture_id = new_id("lec")
-                conn.execute(
-                    """INSERT INTO lectures
-                         (id, title, original_filename, content_hash, audio_seconds,
-                          language_code, status, owner_id, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?)""",
-                    (
-                        lecture_id,
-                        title,
-                        source_path.name,
-                        source_hash,
-                        media.duration_seconds,
-                        language_code,
-                        STATUS_UPLOADED,
-                        owner_id,
-                        now(),
-                        now(),
-                    ),
-                )
+        elif lecture_id is None:
+            # No cached transcript and no row minted by the upload request
+            # (a CLI re-run, or an upload that raced the quota check).
+            lecture_id = new_id("lec")
+            conn.execute(
+                """INSERT INTO lectures
+                     (id, title, original_filename, content_hash, audio_seconds,
+                      language_code, status, owner_id, created_at, updated_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    lecture_id,
+                    title,
+                    source_path.name,
+                    source_hash,
+                    media.duration_seconds,
+                    language_code,
+                    STATUS_UPLOADED,
+                    owner_id,
+                    now(),
+                    now(),
+                ),
+            )
 
     if cached is not None:
         return await _continue_after_transcript(
