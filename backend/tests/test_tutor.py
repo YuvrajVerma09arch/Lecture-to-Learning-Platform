@@ -348,8 +348,108 @@ class TestSessionConstruction:
         assert len(agent.tools) == 1
 
     def test_the_stt_is_the_tuned_gnani_one(self):
+        # The suite pins STT_PROVIDER=gnani in conftest, so the legacy
+        # path stays covered; the provider switch is tested separately.
         stt = tutor.build_stt("hi-IN")
         assert type(stt).__name__ == "TunedGnaniSTT"
+
+    def test_the_default_provider_is_elevenlabs_when_its_key_is_set(
+        self, monkeypatch
+    ):
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        monkeypatch.setenv("STT_PROVIDER", "auto")
+        config_mod.reset_settings_cache()
+        stt = tutor.build_stt("hi-IN")
+        assert type(stt).__module__.startswith("livekit.plugins.elevenlabs")
+        assert stt._opts.model_id == "scribe_v2_realtime"
+        # Region-tagged codes are rejected by the live engine.
+        assert stt._opts.language_code == "hi"
+
+    def test_the_elevenlabs_stt_normalizes_every_language(self, monkeypatch):
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        monkeypatch.setenv("STT_PROVIDER", "auto")
+        config_mod.reset_settings_cache()
+        for language, expected in (
+            ("en-IN", "en"),
+            ("hi-IN", "hi"),
+            ("ta-IN", "ta"),
+            ("gu-IN", "gu"),
+            ("hi-en", "hi"),
+        ):
+            assert tutor.build_stt(language)._opts.language_code == expected
+
+    def test_the_elevenlabs_stt_uses_server_vad(self, monkeypatch):
+        """Without server VAD the server never commits, so no turn is answered.
+
+        Measured live: the plugin connects with ``commit_strategy=manual``
+        and the framework pushes audio without ever flushing the stream.
+        The server then sends partial transcripts forever and no
+        ``FINAL_TRANSCRIPT``; LiveKit waits 2 s and drops the turn
+        ("skipping user input, speech scheduling is paused"). Server VAD
+        makes the server commit on its own ~0.5 s after speech stops.
+        """
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        monkeypatch.setenv("STT_PROVIDER", "auto")
+        config_mod.reset_settings_cache()
+        stt = tutor.build_stt("en-IN")
+        assert stt._opts.server_vad is not None
+        # The endpointing must be quick enough not to add seconds a turn.
+        assert stt._opts.server_vad["vad_silence_threshold_secs"] <= 1.0
+
+    def test_a_premium_voice_degrades_on_a_plan_that_cannot_use_it(
+        self, monkeypatch
+    ):
+        """A library voice on a free plan fails every synthesis with 402.
+
+        The worker probes the voice once at session start; a 402 must
+        become a working premade voice, not silence.
+        """
+        import asyncio
+
+        class FakeResponse:
+            status = 402
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def post(self, *args, **kwargs):
+                return FakeResponse()
+
+        import aiohttp
+
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        config_mod.reset_settings_cache()
+        monkeypatch.setattr(aiohttp, "ClientSession", FakeSession)
+
+        chosen = asyncio.run(tutor.usable_voice("nNRgGlLjuPRE3GCx084M"))
+        assert chosen == tutor.PREMIUM_FALLBACK_VOICE
+
+    def test_a_premade_voice_is_not_probed(self, monkeypatch):
+        """The probe exists only for the library voices; a premade voice
+        must reach the session unchanged even with no network."""
+        import asyncio
+
+        import aiohttp
+
+        monkeypatch.setattr(
+            aiohttp, "ClientSession", lambda *a, **k: (_ for _ in ()).throw(AssertionError())
+        )
+        assert asyncio.run(
+            tutor.usable_voice("hpp4J3VqNfWAUOO0d1Us")
+        ) == "hpp4J3VqNfWAUOO0d1Us"
 
     def test_the_tts_is_wrapped_for_incremental_speech(self):
         adapter = tutor.build_tts("hi-IN")
@@ -362,6 +462,17 @@ class TestSessionConstruction:
     def test_the_tts_voice_follows_the_language(self):
         assert tutor.build_tts("gu-IN")._wrapped_tts._opts.voice == "Falak"
         assert tutor.build_tts("hi-IN")._wrapped_tts._opts.voice == "Nalini"
+
+    def test_the_elevenlabs_tts_uses_v4_turbo_and_a_voice(self, monkeypatch):
+        monkeypatch.setenv("ELEVENLABS_API_KEY", "test-key")
+        monkeypatch.setenv("TTS_PROVIDER", "auto")
+        config_mod.reset_settings_cache()
+        adapter = tutor.build_tts("hi-IN")
+        wrapped = adapter._wrapped_tts
+        assert wrapped._opts.model == "eleven_v4_turbo"
+        assert wrapped._opts.voice_id == tutor.elevenlabs_voice_for("hi-IN")
+        # PCM is the engine's own stream format; the framework resamples.
+        assert wrapped._opts.encoding == "pcm_24000"
 
     async def test_the_first_sentence_leaves_on_its_own_boundary(self):
         adapter = tutor.build_tts("hi-IN")

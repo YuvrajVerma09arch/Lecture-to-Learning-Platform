@@ -89,6 +89,126 @@ TTS_VOICES: dict[str, str] = {
 #: The voice used when a language is not in the table above.
 FALLBACK_VOICE = "Nalini"
 
+# --- ElevenLabs voices -----------------------------------------------------
+#
+# ElevenLabs voices are multilingual: one voice keeps a consistent persona
+# across the languages v4 turbo supports, so a single id serves every
+# session language. The defaults are *premade* voices (they work on the
+# free plan); the Indian-English library voices audited in `auditions/`
+# need a paid plan and are selectable from the environment:
+#
+#   ELEVENLABS_TTS_VOICE          the default voice id
+#   ELEVENLABS_TTS_VOICE_HI_IN    overrides the voice for hi-IN, etc.
+#
+# Each default was auditioned by synthesising the same English and Hindi
+# sentence with it. Bella reads Devanagari cleanly and has the warmest
+# tone of the premade women; Alice is the clearest English educator.
+ELEVENLABS_VOICES: dict[str, str] = {
+    "en-IN": "hpp4J3VqNfWAUOO0d1Us",  # Bella - Professional, Bright, Warm
+    "en-US": "hpp4J3VqNfWAUOO0d1Us",
+    "en-GB": "Xb7hH8MSUJpSbSDYk0k2",  # Alice - Clear, Engaging Educator
+}
+
+#: The config's factory default. Compared against, so an explicit
+#: ELEVENLABS_TTS_VOICE is never overridden by the table above.
+DEFAULT_ELEVENLABS_VOICE = "hpp4J3VqNfWAUOO0d1Us"
+
+#: Library voices (the genuine Indian-English set in ``auditions/``) need a
+#: paid plan. A voice in this set must be checked against the account before
+#: the session opens, or the first synthesis fails with 402 and the student
+#: hears nothing at all. Anything absent from this set is a premade voice
+#: and is assumed usable.
+ELEVENLABS_LIBRARY_VOICES: frozenset[str] = frozenset(
+    {
+        "nNRgGlLjuPRE3GCx084M",  # Anjali
+        "d7QFWkpBB3ZqESRMypg1",  # Meera
+        "xhfAfN2huCfSn4ErQXyk",  # Smriti
+        "2dDzpDuNxZQVoXv3ZTep",  # Ash
+        "cPPrdaqOdpl4tWl2zAEb",  # Megha Chopra
+        "WmBzE1PGmGTGcMD4UNej",  # Mahima
+        "XeUIl8jQJfEEj0WuGiXf",  # Naina
+        "ykb88DAudn0qYahWNIXF",  # Ameya
+    }
+)
+
+#: The premade voice used when a requested library voice cannot be used
+#: by this account's plan.
+PREMIUM_FALLBACK_VOICE = "hpp4J3VqNfWAUOO0d1Us"
+
+
+def elevenlabs_voice_for(language: str | None) -> str:
+    """The ElevenLabs voice id for a session language.
+
+    Precedence:
+      1. ``ELEVENLABS_TTS_VOICE_<LANG>`` (e.g. ``..._HI_IN``)
+      2. ``ELEVENLABS_TTS_VOICE``, the configured default
+      3. the built-in preference below, if the configured default is the
+         factory default -- so an operator who set nothing still gets a
+         sensible per-language voice, but what is in ``.env`` always wins.
+
+    The built-in table must not outrank an explicit setting: otherwise a
+    configured voice is silently ignored for every language the table
+    names, which is exactly how a selected voice once resolved to a
+    different one.
+    """
+    from app.config import get_settings
+
+    settings = get_settings()
+    override = settings.elevenlabs_voice_for(language or "")
+    if override and override != settings.elevenlabs_tts_voice:
+        return override
+    if settings.elevenlabs_tts_voice != DEFAULT_ELEVENLABS_VOICE:
+        return settings.elevenlabs_tts_voice
+    return ELEVENLABS_VOICES.get(language or "", DEFAULT_ELEVENLABS_VOICE)
+
+
+async def usable_voice(voice_id: str) -> str:
+    """The voice to actually speak with, given what the plan allows.
+
+    A library voice on a free plan fails every synthesis with 402, which
+    leaves the student in silence and looks like a broken tutor. Probing
+    once at session start turns that into a working voice plus a warning
+    instead. A premade voice skips the probe; a failed probe (offline,
+    timeout) trusts the configured voice rather than silently switching.
+    """
+    if voice_id not in ELEVENLABS_LIBRARY_VOICES:
+        return voice_id
+    from app.config import get_settings
+
+    settings = get_settings()
+    try:
+        import aiohttp
+
+        payload = {
+            "inputs": [{"text": "Hello.", "voice_id": voice_id}],
+            "model_id": settings.elevenlabs_tts_model,
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                "https://api.elevenlabs.io/v1/text-to-dialogue/stream"
+                "?output_format=pcm_16000&enable_logging=false",
+                headers={
+                    "xi-api-key": settings.elevenlabs_api_key,
+                    "Content-Type": "application/json",
+                },
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=20),
+            ) as resp:
+                if resp.status == 402:
+                    log.warning(
+                        "the configured voice is a library voice and the plan "
+                        "does not allow it; using the premade fallback",
+                        extra={"voice": voice_id, "fallback": PREMIUM_FALLBACK_VOICE},
+                    )
+                    return PREMIUM_FALLBACK_VOICE
+                return voice_id
+    except Exception as exc:  # noqa: BLE001 - never fail a session over the probe
+        log.warning(
+            "could not verify the configured voice; using it as-is",
+            extra={"voice": voice_id, "error": str(exc)[:160]},
+        )
+        return voice_id
+
 
 def lecture_id_from_room(room_name: str) -> str | None:
     """The lecture a room belongs to.
@@ -813,12 +933,60 @@ class CleanSpeechAgent(Agent):
 
 
 def build_stt(language: str) -> stt.STT:
-    """The tuned Gnani STT for a language."""
+    """The streaming STT for a language, from the active provider.
+
+    ElevenLabs Scribe realtime is the default now: it streams partial
+    transcripts and commits in about a second, needs no silence
+    injection, and accepts the same Indian language set the tutor uses.
+    Gnani remains selectable with ``STT_PROVIDER=gnani``.
+
+    The live ElevenLabs model accepts ISO-639-1 (``hi``) and rejects the
+    region-tagged ``hi-IN`` with a 1008 close, so the code is normalized
+    before it reaches the engine.
+    """
     settings = get_settings()
+
+    if settings.active_stt_provider() == "elevenlabs":
+        from livekit.plugins import elevenlabs as elevenlabs_plugin
+
+        return elevenlabs_plugin.STT(
+            api_key=settings.elevenlabs_api_key,
+            model=settings.elevenlabs_stt_live_model,
+            # The live model accepts ISO-639-1 and rejects the
+            # region-tagged "hi-IN" with a 1008 close, so it is
+            # normalized before it reaches the engine.
+            language_code=_iso1(language),
+            # Server-side VAD is what makes the server *commit*. Without
+            # it the plugin connects with commit_strategy=manual and never
+            # sends a commit of its own: the framework only pushes audio to
+            # the STT and does not flush it, so a turn produced partial
+            # transcripts and no final one, LiveKit timed out after 2 s,
+            # and the turn was skipped ("speech scheduling is paused").
+            # Measured live: manual never commits; vad commits ~0.5 s
+            # after the speaker stops.
+            server_vad=_ELEVENLABS_VAD,
+        )
     return TunedGnaniSTT(
         language=language,
         api_key=settings.gnani_api_key,
     )
+
+
+#: Endpointing for the live ElevenLabs STT, in seconds. A student pausing
+#: before a technical term must not be cut off, so the silence threshold
+#: matches the session's own VAD; the server's 2.5 s default would add
+#: two seconds to every turn.
+_ELEVENLABS_VAD = {
+    "vad_silence_threshold_secs": 0.7,
+    "vad_threshold": 0.4,
+    "min_speech_duration_ms": 100,
+    "min_silence_duration_ms": 300,
+}
+
+
+def _iso1(language: str | None) -> str:
+    """``hi-IN`` -> ``hi``; ``en`` stays ``en``."""
+    return (language or "en").replace("_", "-").split("-", 1)[0].lower()
 
 
 #: A cleaned sentence always ends with speech punctuation and a space.
@@ -866,24 +1034,43 @@ class _EagerSentenceTokenizer(tokenize.blingfire.SentenceTokenizer):
         return _EagerSentenceStream(super().stream(language=language))
 
 
-def build_tts(language: str) -> tts.StreamAdapter:
-    """The Gnani Timbre TTS for a language, wrapped to speak incrementally.
+def build_tts(language: str, voice_id: str | None = None) -> tts.StreamAdapter:
+    """The TTS for a language, from the active provider, speaking incrementally.
 
-    The plugin's own ``stream()`` collects the whole answer before it
-    opens its WebSocket request, so without the wrapper the first audible
-    byte would wait for the LLM to finish. ``StreamAdapter`` chunks the
-    answer at sentence boundaries instead: each complete sentence becomes
-    its own WebSocket request as soon as the next one starts arriving,
-    and the first sentence plays while the rest of the answer is still
-    being generated.
+    Both providers are wrapped in ``StreamAdapter`` for the same reason:
+    each complete sentence becomes its own synthesis request as soon as it
+    arrives, so the first sentence plays while the rest of the answer is
+    still being generated. The wrapper reports ``streaming`` capability,
+    which is what stops the framework wrapping it a second time.
 
-    The wrapper reports ``capabilities.streaming``, which is what stops
-    the framework's ``tts_node`` from wrapping it a second time, and
-    Gnani bills per audio hour (``docs/live-api-findings.md`` section 6),
-    so one request per sentence costs the same credits as one request per
-    answer.
+    ElevenLabs v4 turbo is the default now. Its real-time WebSocket (
+    ``text-to-dialogue``) keeps a connection warm between turns, so the
+    first audible byte does not pay a TLS handshake the way Gnani's
+    per-answer socket did.
+
+    ``voice_id`` lets the worker pass a voice already checked against the
+    account (see :func:`usable_voice`), so a premium voice that the plan
+    rejects does not silence the tutor mid-session.
     """
     settings = get_settings()
+
+    if settings.active_tts_provider() == "elevenlabs":
+        from livekit.plugins import elevenlabs as elevenlabs_plugin
+
+        elevenlabs_tts = elevenlabs_plugin.TTS(
+            api_key=settings.elevenlabs_api_key,
+            voice_id=voice_id or elevenlabs_voice_for(language),
+            model=settings.elevenlabs_tts_model,
+            language=language,
+            # PCM is the engine's own stream format; the framework
+            # resamples it for the room.
+            encoding="pcm_24000",
+        )
+        return tts.StreamAdapter(
+            tts=elevenlabs_tts,
+            sentence_tokenizer=_EagerSentenceTokenizer(retain_format=True),
+        )
+
     gnani_tts = gnani.TTS(
         voice=voice_for_language(language),
         model="timbre-v2.5",
@@ -926,8 +1113,14 @@ def build_turn_handling() -> Any:
     )
 
 
-def build_session(state: TutorState) -> Any:
-    """The AgentSession, configured for one student."""
+def build_session(state: TutorState, voice_id: str | None = None) -> Any:
+    """The AgentSession, configured for one student.
+
+    ``voice_id`` is the voice already checked against the account; when
+    omitted the configured default is used. The worker resolves it once
+    per session so a premium voice on a free plan degrades to a working
+    one instead of leaving the student in silence.
+    """
     from livekit.agents.voice.agent_session import AgentSession
 
     from app.llm.factory import chat_llm
@@ -935,7 +1128,7 @@ def build_session(state: TutorState) -> Any:
     session = AgentSession(
         stt=build_stt(state.language),
         llm=chat_llm(),
-        tts=build_tts(state.language),
+        tts=build_tts(state.language, voice_id=voice_id),
         vad=inference.VAD(model="silero", min_silence_duration=0.5),
         turn_handling=build_turn_handling(),
     )
@@ -944,7 +1137,9 @@ def build_session(state: TutorState) -> Any:
         extra={
             "lecture_id": state.lecture_id,
             "language": state.language,
-            "voice": voice_for_language(state.language),
+            "voice": voice_id or voice_for_language(state.language),
+            "stt": get_settings().active_stt_provider(),
+            "tts": get_settings().active_tts_provider(),
         },
     )
     return session

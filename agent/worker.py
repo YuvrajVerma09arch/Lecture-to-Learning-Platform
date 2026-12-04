@@ -51,10 +51,12 @@ from .tutor import (  # noqa: E402
     TutorState,
     build_agent,
     build_session,
+    elevenlabs_voice_for,
     language_for_room,
     lecture_id_from_metadata,
     lecture_id_from_room,
     load_lecture_context,
+    usable_voice,
     user_id_from_room,
 )
 
@@ -143,9 +145,15 @@ async def tutor_entrypoint(ctx: JobContext) -> None:
         },
     )
 
-    session: AgentSession = build_session(state)
-    agent = build_agent(state)
+    # Resolve the voice before the session starts: a library voice the
+    # account's plan rejects would otherwise fail every synthesis with 402
+    # and leave the student in silence.
+    voice_id = elevenlabs_voice_for(state.language)
+    if get_settings().active_tts_provider() == "elevenlabs":
+        voice_id = await usable_voice(voice_id)
 
+    session: AgentSession = build_session(state, voice_id=voice_id)
+    agent = build_agent(state)
     await start_session(session, agent, ctx.room)
 
     # The benchmark will not publish its question until this arrives, so
