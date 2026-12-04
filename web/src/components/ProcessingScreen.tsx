@@ -103,7 +103,11 @@ export function ProcessingScreen({
               </p>
             ) : lines.length === 0 ? (
               <p className="boot-line boot-line--running">
-                [RUN] WAITING - registering the lecture<span className="boot-caret" aria-hidden="true">_</span>
+                [RUN] QUEUED - the lecture has been accepted and its first
+                stage has not started yet. If this line does not change
+                within a minute, the upload can be restarted without
+                losing the file.
+                <span className="boot-caret" aria-hidden="true">_</span>
               </p>
             ) : (
               lines.map((line) => (
